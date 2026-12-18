@@ -14,7 +14,7 @@ Modern AI can generate hypotheses, summarize papers, and write code yet true aut
 2. **Self-Grading & Scalar Metric Mirage** : Evaluating research inside the same context that generated it lets agents optimize for the rubric instead of the truth. Collapsing experimental substance, frontier novelty, corpus coverage, and uncertainty calibration into a single scalar score hides quiet regressions in rigor behind higher volume and confident prose.
 3. **Accumulating Prompt Drift Instead of Learning** : Without blinded before/after comparisons and falsifiable method updates, multi-round agent loops accumulate uncalibrated heuristics rather than compounding real scientific capability.
 
-Infera is built from first principles to close all three gaps—uniting full-graph topological comprehension to surface hidden cross-cluster reasoning, deep primary-literature reasoning, matched-budget GPU experimentation, and rigorous multi-perspective critique to turn fragmented evidence into genuine frontier breakthroughs.
+Infera is built from first principles to close all three gaps uniting full-graph topological comprehension to surface hidden cross-cluster reasoning, deep primary-literature reasoning, matched-budget GPU experimentation, and rigorous multi-perspective critique to turn fragmented evidence into genuine frontier breakthroughs.
 
 ---
 
