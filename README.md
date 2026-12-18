@@ -1,49 +1,68 @@
 # Infera
 
-**Autonomous multi-agent scientific discovery over epistemic knowledge graphs.**
+**Autonomous multi-agent scientific discovery and closed-loop empirical verification over epistemic knowledge graphs.**
 
-Infera orchestrates a specialized team of research agents — **Explorer**, **Scientist**, **Researcher**, **Planner**, **Coder**, and **Critic** — to map large knowledge graphs, surface open questions, verify prior art, design and execute computational experiments, audit findings, and update the graph with traceable provenance.
+Infera orchestrates an adversarial, schema-constrained collective of specialized research agents (**Explorer**, **Scientist**, **Researcher**, **Planner**, **Coder**, and **Critic**) atop a provenance-tracked knowledge graph. Rather than prompting a single model over truncated text, Infera partitions whole epistemic graphs into coherent inquiry manifolds, grounds hypotheses against external literature and domain baselines, executes falsifiable compute sweeps in isolated local or cloud GPU sandboxes, audits empirical claims against raw execution traces, and evolves its operational protocol across rounds via a strictly decoupled, multi-axis evaluation plane.
 
 ---
 
-## System Flow
+## System Architecture & Execution Topology
 
 ```mermaid
 flowchart LR
-    G0[("Knowledge Graph\n(Before)")] --> EXP["Explorer"]
-    EXP --> SCI["Scientist"]
-    SCI --> RES["Researcher"]
-    RES --> PLN["Planner"]
-    PLN --> COD["Coder"]
-    COD --> CRT["Critic"]
-    CRT -->|"Revise"| COD
-    CRT -->|"Cleared"| SCI
-    SCI --> G1[("Knowledge Graph\n(After)")]
-    G0 & G1 --> EVAL["Independent\nEvaluation"]
+    KG0[("Epistemic Graph\n(State t)")] --> PART["Topological Partitioning\n& Parallel Comprehension"]
+
+    subgraph DISC["Closed-Loop Discovery Manifold (Concurrent Front Wavefronts)"]
+        direction TB
+        PART -->|"Cross-Cluster\nSynthesis"| SCI["Scientist\nFront Formulation & Belief Calibration"]
+        SCI <-->|"Prior-Art & Counter-\nEvidence Audit"| RES["Researcher\nPrimary Literature & Prior-Art Engine"]
+        SCI -->|"Falsifiable\nFrontiers"| PLN["Planner\nControls, Baselines & Statistical Design"]
+        PLN -->|"Sealed Protocol"| COD["Coder\nAPI Grounding, Preflight & GPU Execution"]
+        COD -->|"Raw Traces &\nArtifacts"| CRT["Critic\nLeak, Numerics & Statistical Adversary"]
+        CRT -->|"Execution Defect"| COD
+        CRT -->|"Protocol / Control Defect"| PLN
+        CRT -->|"Cleared"| SCI
+    end
+
+    SCI -->|"Provenance-Verified\nCommits"| KG1[("Epistemic Graph\n(State t + 1)")]
+
+    subgraph META["Decoupled Evaluation & Meta-Protocol Plane"]
+        direction TB
+        EVAL["Blind Multi-Axis Referees\nSubstance · Discovery · Coverage · Calibration"]
+        AUD["Reliability &\nConsistency Auditor"] -.-> EVAL
+        EVAL --> CHF["Multi-Objective Reconciler\n& Protocol Distillation"]
+    end
+
+    KG0 & KG1 --> EVAL
+    CHF -.->|"Falsifiable Method Update"| SCI
 ```
 
 ---
 
-## Multi-Agent Architecture
+## Multi-Agent Collective
 
-### Discovery Collective
+### Epistemic Discovery Plane
 
-| Agent | Module | Responsibility |
+Working agents operate under isolated role charters, communicate exclusively through validated structured contracts, and inspect live local/remote corpus tools without visibility into downstream evaluation criteria.
+
+| Role | Module | Core Capability |
 | :--- | :--- | :--- |
-| **Explorer** | `lab/explorer.py` | Partitions the knowledge graph and runs parallel comprehension passes across clusters. |
-| **Scientist** | `lab/scientist.py` | Synthesizes open fronts from the mapped graph and integrates verified results back in. |
-| **Researcher** | `lab/researcher.py` | Audits hypotheses against external literature, reference implementations, and benchmarks. |
-| **Planner** | `lab/planner.py` | Designs falsifiable experimental protocols, baselines, controls, and statistical criteria. |
-| **Coder** | `lab/coder.py` | Verifies dependencies, executes experiments in isolated environments, and records outputs. |
-| **Critic** | `lab/critic.py` | Independently audits executed code, methodology, and results before integration. |
+| **Explorer** | `lab/explorer.py` | Decomposes large knowledge graphs into connected epistemic components (`atlas.py`), dispatches parallel cluster-comprehension passes, and builds a unified structural index across domains. |
+| **Scientist** | `lab/scientist.py` | Performs cross-cluster synthesis to surface unresolved structural contradictions, initiates falsifiable research fronts, tracks multi-cycle pivots, and integrates verified outcomes into calibrated beliefs. |
+| **Researcher** | `lab/researcher.py` | Conducts deep external investigation across primary publications, appendices, and reference implementations to establish novelty, identify dominant incumbents, and prevent redundant rediscovery. |
+| **Planner** | `lab/planner.py` | Converts grounded questions into rigorous experimental specifications enforcing matched resource budgets, null/shuffled controls, balanced splits, and multi-trial statistical power. |
+| **Coder** | `lab/coder.py` | Inspects installed library internals and external specifications before implementation, executes core-logic preflight checks, runs empirical sweeps on local or remote GPU compute, and preserves reproducible artifacts. |
+| **Critic** | `lab/critic.py` | Acts as an adversarial reviewer over raw code, execution traces, and data splits — rejecting proxy metrics, uncalibrated baselines, data leakage, or numerical artifacts before any result is integrated. |
 
-### Evaluation Layer
+### Decoupled Evaluation & Calibration Plane
 
-| Component | Module | Responsibility |
+Evaluation runs strictly downstream over before/after graph snapshots with randomized ordering, independent axis isolation, and zero write access back into the discovery corpus.
+
+| Component | Module | Core Capability |
 | :--- | :--- | :--- |
-| **Referees** | `lab/graders.py` | Independent before/after evaluation across **Substance**, **Discovery**, **Coverage**, and **Calibration** (`substance.py`, `discovery.py`, `coverage.py`, `calibration.py`). |
-| **Auditor** | `lab/auditor.py` | Verifies referee reliability and consistency across rounds. |
-| **Chief** | `lab/chief.py` | Reconciles per-axis verdicts and summarizes round-level progress. |
+| **Multi-Axis Referees** | `lab/graders.py` | Evaluates corpus delta independently across four orthogonal standards — **Substance** (`substance.py`), **Discovery** (`discovery.py`), **Coverage** (`coverage.py`), and **Calibration** (`calibration.py`) — anchored by programmatic citation verification. |
+| **Reliability Auditor** | `lab/auditor.py` | Runs identity-pair null controls and invariance probes to measure referee calibration and detect spurious grading drift. |
+| **Reconciler (Chief)** | `lab/chief.py` | Synthesizes all four independent axes without scalar trade-off masking and distills bounded, testable methodological updates for subsequent campaign rounds. |
 
 ---
 
@@ -51,39 +70,39 @@ flowchart LR
 
 ```text
 Infera/
-├── AGENTS.md                 # Repository guide & discipline-agnostic scientific protocol
-├── README.md                 # System overview, flow diagram & agent map
-├── pyproject.toml            # Package metadata, dependencies & CLI entrypoints
+├── AGENTS.md                 # Repository map & discipline-agnostic scientific protocol
+├── README.md                 # Architecture topology, agent matrix & codebase map
+├── pyproject.toml            # Package specification, dependencies & CLI entrypoints
 ├── lab/                      # Core autonomous discovery engine
 │   ├── __init__.py
-│   ├── __main__.py           # Campaign CLI entrypoint (`infera` / `python -m lab`)
-│   ├── campaign.py           # Multi-round campaign orchestrator
-│   ├── round.py              # Round scheduler & turn routing
-│   ├── contracts.py          # Typed report contracts & role registry
-│   ├── atlas.py              # Graph clustering & partition indexing
-│   ├── reader.py             # Live & snapshot graph reader
-│   ├── corpus.py             # Local corpus query CLI (`graph.py`)
-│   ├── explorer.py           # Parallel multi-cluster graph comprehension
-│   ├── scientist.py          # Hypothesis synthesis & integration agent
-│   ├── researcher.py         # External literature & prior-art agent
-│   ├── planner.py            # Experimental design agent
-│   ├── coder.py              # Sandbox execution & engineering agent
-│   ├── critic.py             # Independent methodological audit agent
-│   ├── standard.py           # Evaluation standard registry
-│   ├── substance.py          # Substance evaluation metric
-│   ├── discovery.py          # Discovery evaluation metric
-│   ├── coverage.py           # Coverage evaluation metric
-│   ├── calibration.py        # Calibration evaluation metric
-│   ├── graders.py            # Independent before/after evaluators
-│   ├── auditor.py            # Evaluator reliability auditor
-│   ├── chief.py              # Verdict reconciler
-│   ├── tools.py              # Multi-CLI agent execution bench & MCP/skill wiring
-│   ├── sandbox.py            # Isolated command & container sandbox
-│   ├── modal_exec.py         # Remote cloud GPU execution bridge
-│   ├── pkg_atlas/            # Live Python package inspection MCP server
-│   ├── skills/               # Packaged agent skills
-│   └── _support/             # Runtime adapters & reference fixtures
-└── tests/                    # Unit, contract, store, MCP & end-to-end test suite
+│   ├── __main__.py           # Campaign CLI runner (`infera` / `python -m lab`)
+│   ├── campaign.py           # Multi-round orchestration & meta-protocol evolution
+│   ├── round.py              # Concurrent wavefront scheduler & closure state tracking
+│   ├── contracts.py          # Typed schema boundaries, role registry & structural guards
+│   ├── atlas.py              # Connected epistemic cluster & island partitioning
+│   ├── reader.py             # Live API & snapshot graph engine with DFS neighborhood rendering
+│   ├── corpus.py             # Materialized local graph traversal & path query engine (`graph.py`)
+│   ├── explorer.py           # Parallel multi-cluster graph comprehension engine
+│   ├── scientist.py          # Hypothesis origination & epistemic integration agent
+│   ├── researcher.py         # External primary-literature & prior-art verification agent
+│   ├── planner.py            # Experimental design, control & parity architect
+│   ├── coder.py              # Pre-flighted empirical verification & compute engineer
+│   ├── critic.py             # Adversarial code, split & statistical auditor
+│   ├── standard.py           # Versioned multi-axis evaluation standard registry
+│   ├── substance.py          # Empirical & technical substance rubric
+│   ├── discovery.py          # Frontier discovery & novelty rubric
+│   ├── coverage.py           # Graph traversal & evidence completeness rubric
+│   ├── calibration.py        # Belief confidence & uncertainty calibration rubric
+│   ├── graders.py            # Side-randomized referee engine & citation verifier
+│   ├── auditor.py            # Referee consistency & null-pair reliability auditor
+│   ├── chief.py              # Multi-objective verdict reconciler & protocol distiller
+│   ├── tools.py              # Multi-CLI execution harness, telemetry & dynamic workspace wiring
+│   ├── sandbox.py            # Isolated execution environment & resource guardrails
+│   ├── modal_exec.py         # Remote cloud GPU compute bridge
+│   ├── pkg_atlas/            # Live AST & runtime MRO package inspection MCP server
+│   ├── skills/               # Packaged domain skills provisioned dynamically per turn
+│   └── _support/             # Session adapters & offline reference graph fixtures
+└── tests/                    # Unit, contract, embedded database, MCP & end-to-end test suite
     ├── conftest.py
     ├── system_test.py
     ├── round_test.py
