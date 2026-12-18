@@ -7,14 +7,14 @@
 </div>
 
 ---
-Autonomous scientific discovery fails whenever a system lowers its own bar faster than it advances the science.
 
-As research corpora grow into thousands of interdependent claims, papers, experiments, and code revisions, conventional agent loops hit two fundamental limits:
+Modern AI can generate hypotheses, summarize papers, and write code—yet true autonomous scientific discovery remains unsolved because **every conventional agent loop breaks at the exact points where real science gets hard**:
 
-1. **Myopic Discovery & Unchallenged Results** : Agents retrieving local text fragments miss structural contradictions bridging distant lines of work, mistake rediscovered literature (*known to whom?*) for new insight, and accept experiments simply because scripts terminated without testing what could refute the underlying mechanism.
-2. **Scalar Illusion & Self-Referential Progress** : Systems that summarize progress into a single score—or evaluate outputs inside the same context where agents generate them allow gains in volume or confident prose to mask regressions in evidence, calibration, or experimental rigor.
+1. **Fragmented Context & Novelty Illusions** — Top-*k* retrieval only sees isolated slices of large research corpora, missing the structural tensions linking distant lines of work. Without full topological visibility and primary-literature reconstruction, agents rediscover established results, build on obsolete assumptions, or treat exiting scripts as evidence without testing what could refute the mechanism.
+2. **Self-Grading & Scalar Metric Mirage** — Evaluating research inside the same context that generated it lets agents optimize for the rubric instead of the truth. Collapsing experimental substance, frontier novelty, corpus coverage, and uncertainty calibration into a single scalar score hides quiet regressions in rigor behind higher volume and confident prose.
+3. **Accumulating Prompt Drift Instead of Learning** — Without blinded before/after comparisons and falsifiable method updates, multi-round agent loops accumulate uncalibrated heuristics rather than compounding real scientific capability.
 
-**Infera** is designed from first principles as the first unified autonomous research architecture where neither discovery nor progress can be faked: prior systems rely on local retrieval slices, self-graded proxy runs, or scalar benchmark averages, whereas every round in Infera begins with full topological comprehension of the entire epistemic graph, drives hypotheses through external primary-literature reconstruction, matched-budget GPU experimentation, and independent critique, and measures genuine scientific climb through an unreachable, non-dominated four-axis evaluation plane.
+**Infera** is built from first principles to close all three gaps simultaneously—pairing **100% DFS topological comprehension** across the entire epistemic graph with **primary-text prior-art reconstruction**, **matched-budget GPU experimentation**, **independent statistical critique**, and an **unreachable, Pareto-reconciled four-axis evaluation plane** where neither discovery nor progress can be faked.
 
 ---
 
