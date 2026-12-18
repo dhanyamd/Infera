@@ -2,15 +2,13 @@
 
 # INFERA
 
-**Autonomous Scientific Discovery & Adversarial Verification over Epistemic Graphs**
+**Autonomous scientific discovery over evolving knowledge graphs.**
 
 </div>
 
 ---
 
-Modern research agents fail in predictable ways: they reason over truncated slices of prior work, confuse literature synthesis with novelty, hack proxies inside uncalibrated experiments, and evaluate themselves on the same context they write into.
-
-**Infera** separates **discovery** from **evaluation** across two orthogonal planes. A collective of specialized agents decomposes entire knowledge graphs into topological inquiry manifolds, surfaces cross-domain contradictions, grounds fronts in external primary literature, executes falsifiable compute sweeps against domain workhorses, and subjects every code trace to adversarial audit—while a strictly quarantined evaluation plane scores blinded before/after graph snapshots without scalar trade-offs.
+Infera coordinates a specialized research collective—**Explorer**, **Scientist**, **Researcher**, **Planner**, **Coder**, and **Critic**—to read across connected knowledge graphs, formulate falsifiable hypotheses, synthesize prior literature, run empirical experiments on real compute, and refine beliefs over successive research cycles.
 
 ---
 
@@ -18,73 +16,59 @@ Modern research agents fail in predictable ways: they reason over truncated slic
 
 ```mermaid
 flowchart LR
-    G0[("Graph G_t")] --> EXP["Topological Partitioning\n(Explorer)"]
+    G0[("Knowledge Graph\n(Before)")] --> EXP["Explorer\nCorpus Topology"]
+    EXP --> SCI["Scientist\nConjecture & Integration"]
 
-    subgraph DISCOVERY["Epistemic Discovery Plane"]
+    subgraph CYCLE["Discovery Cycle"]
         direction TB
-        EXP --> SCI["Scientist\nSynthesis & Belief Calibration"]
-        SCI <-->|"Prior Art & Counter-Evidence"| RES["Researcher\nPrimary Literature Audit"]
-        SCI -->|"Falsifiable Fronts"| PLN["Planner\nControls, Parity & Baselines"]
-        PLN -->|"Sealed Protocol"| COD["Coder\nPreflight & Compute Execution"]
-        COD -->|"Code & Raw Traces"| CRT["Critic\nLeak & Statistical Adversary"]
-        CRT -->|"Execution Defect"| COD
-        CRT -->|"Design Defect"| PLN
-        CRT -->|"Cleared"| SCI
+        SCI <-->|"Prior Art"| RES["Researcher"]
+        SCI --> PLN["Planner"]
+        PLN --> COD["Coder"]
+        COD --> CRT["Critic"]
+        CRT -->|"Iterate"| PLN
+        CRT -->|"Converged"| SCI
     end
 
-    SCI --> G1[("Graph G_t+1")]
-
-    subgraph EVALUATION["Quarantined Evaluation Plane"]
-        direction TB
-        REF["Blind Multi-Axis Referees\nSubstance · Discovery · Coverage · Calibration"]
-        AUD["Null-Pair Auditor"] -.-> REF
-        REF --> CHF["Reconciler\nVerdict & Method Update"]
-    end
-
-    G0 & G1 -->|"Randomized Pair"| REF
-    CHF -.->|"Next-Round Protocol"| SCI
+    SCI --> G1[("Knowledge Graph\n(After)")]
+    G0 & G1 --> EVAL["Multi-Axis Evaluation"]
+    EVAL -.->|"Evolving Strategy"| SCI
 ```
 
 ---
 
-## Agents & Isolation Boundaries
+## Research Collective
 
-### Discovery Collective
-Agents operate under isolated system charters, exchange typed schemas, and interact with live corpus and sandbox tools directly rather than trusting prose summaries.
-
-- **Explorer** (`lab/explorer.py`) — Decomposes connected graph families and islands (`atlas.py`) for parallel full-corpus comprehension.
-- **Scientist** (`lab/scientist.py`) — Synthesizes cross-cluster tensions into falsifiable fronts and integrates only independently cleared empirical outcomes.
-- **Researcher** (`lab/researcher.py`) — Audits hypotheses against full primary texts, reference implementations, benchmarks, and public errata.
-- **Planner** (`lab/planner.py`) — Formulates protocols enforcing established incumbents, per-regime calibration, null/shuffled controls, and matched resource budgets.
-- **Coder** (`lab/coder.py`) — Verifies dependencies and library internals, runs core-logic preflight checks, executes local or remote GPU sweeps, and logs raw diagnostics.
-- **Critic** (`lab/critic.py`) — Audits executed code, splits, numerics, and statistical validity; routes blocking defects back to `Coder` or `Planner`.
-
-### Quarantined Evaluation Plane
-Evaluation agents cannot be invoked by the discovery loop and have zero write path into the graph.
-
-- **Blind Referees** (`lab/graders.py`) — Four isolated evaluators scoring randomized `(G_t, G_t+1)` pairs independently along **Substance**, **Discovery**, **Coverage**, and **Calibration** with programmatic citation verification.
-- **Auditor & Reconciler** (`lab/auditor.py`, `lab/chief.py`) — Verifies referee invariance on null identity pairs, reconciles orthogonal axes without scalar averaging, and distills testable protocol updates for subsequent rounds.
+- **Explorer** (`lab/explorer.py`) — Decomposes graph structure into connected components for parallel, full-context comprehension.
+- **Scientist** (`lab/scientist.py`) — Synthesizes cross-domain tensions into open research fronts and integrates validated outcomes into updated beliefs.
+- **Researcher** (`lab/researcher.py`) — Investigates external primary literature, reference implementations, and empirical benchmarks.
+- **Planner** (`lab/planner.py`) — Formulates falsifiable experimental designs with matched baselines, controls, and statistical criteria.
+- **Coder** (`lab/coder.py`) — Grounds implementation against live APIs, executes preflight checks and GPU runs, and preserves reproducible artifacts.
+- **Critic** (`lab/critic.py`) — Stress-tests experimental code, controls, and empirical claims before findings are integrated.
 
 ---
 
-## Codebase Layout
+## Independent Evaluation
+
+Downstream evaluators compare blinded `(Before, After)` graph states orthogonally across **Substance**, **Discovery**, **Coverage**, and **Calibration** (`lab/graders.py`, `lab/chief.py`, `lab/auditor.py`) to track genuine scientific progress across rounds and refine future research strategy.
+
+---
+
+## Structure
 
 ```text
 Infera/
-├── AGENTS.md          # Discipline-agnostic experimental & statistical protocol
+├── AGENTS.md          # Campaign and experimental principles
 ├── pyproject.toml     # Package definition & CLI entrypoints
 ├── lab/
-│   ├── __main__.py    # Campaign CLI (`infera`)
-│   ├── campaign.py    # Multi-round loop & protocol evolution
-│   ├── round.py       # Concurrent wavefront scheduler
-│   ├── contracts.py   # Typed handoff schemas & isolation guards
+│   ├── __main__.py    # Campaign runner (`infera`)
+│   ├── campaign.py · round.py · contracts.py
 │   ├── explorer.py · scientist.py · researcher.py · planner.py · coder.py · critic.py
 │   ├── atlas.py · reader.py · corpus.py
-│   ├── graders.py · auditor.py · chief.py · standard.py
+│   ├── graders.py · chief.py · auditor.py · standard.py
 │   ├── substance.py · discovery.py · coverage.py · calibration.py
 │   ├── tools.py · sandbox.py · modal_exec.py
-│   ├── pkg_atlas/     # Live AST/runtime package inspection MCP server
-│   ├── skills/        # Packaged skills provisioned per turn
-│   └── _support/      # CLI adapters & reference graph fixtures
-└── tests/             # Unit, contract, store, MCP & end-to-end test suite
+│   ├── pkg_atlas/     # Package inspection MCP server
+│   ├── skills/        # Packaged agent skills
+│   └── _support/      # Runtime adapters & reference graph fixtures
+└── tests/             # Full unit, contract & integration test suite
 ```
