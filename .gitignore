@@ -9,8 +9,11 @@ build/
 .pytest_cache/
 .ruff_cache/
 .mypy_cache/
-workdir_*/
+workdir*/
 OUT/
 *.log
 .DS_Store
-.claude/settings.local.json
+.claude/
+.gemini/
+.sagent/
+.agents/

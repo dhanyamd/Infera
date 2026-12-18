@@ -167,3 +167,44 @@ def test_parse_args_coder_cli_and_wesearch_flags() -> None:
     default_args = lab_main.parse_args([])
     assert default_args.wesearch is True
     assert default_args.coder_cli == ""
+
+
+def test_workspace_provisions_packaged_skills_and_gemini_mcp_without_repo_dotfolders(tmp_path) -> None:
+    assert (tools._SKILLS_DIR / "trax" / "SKILL.md").is_file()
+    assert (tools._SKILLS_DIR / "priml" / "SKILL.md").is_file()
+    assert (tools._SKILLS_DIR / "configgle" / "SKILL.md").is_file()
+    for dot in (".claude", ".gemini", ".sagent"):
+        assert not (tools._REPO_ROOT / dot).exists()
+
+    bench = tools.Bench(cli="gemini", wesearch=True, autonomy=tools.SANDBOXED)
+
+    # tools="none" turns (e.g. pure readers) do not materialize workspace dotfolders
+    reader_room = tmp_path / "reader_room"
+    reader_room.mkdir()
+    bench._prepare_workspace(reader_room, "gemini", "EXPLORER", tools="none")
+    assert not (reader_room / ".gemini").exists()
+
+    # Gemini CODER room gets .gemini/skills, .gemini/settings.json (wesearch + pkg-atlas), and AGENTS.md
+    gemini_room = tmp_path / "gemini_coder"
+    gemini_room.mkdir()
+    bench._prepare_workspace(gemini_room, "gemini", "CODER")
+    assert (gemini_room / ".gemini" / "skills").resolve() == tools._SKILLS_DIR.resolve()
+    assert (gemini_room / "AGENTS.md").resolve() == (tools._REPO_ROOT / "AGENTS.md").resolve()
+    g_settings = json.loads((gemini_room / ".gemini" / "settings.json").read_text())
+    assert set(g_settings["mcpServers"]) == {"wesearch", "pkg-atlas"}
+
+    # Claude & Sagent rooms get their respective skills symlinks
+    claude_room = tmp_path / "claude_res"
+    claude_room.mkdir()
+    bench._prepare_workspace(claude_room, "claude", "RESEARCHER")
+    assert (claude_room / ".claude" / "skills").resolve() == tools._SKILLS_DIR.resolve()
+
+    sagent_room = tmp_path / "sagent_coder"
+    sagent_room.mkdir()
+    bench._prepare_workspace(sagent_room, "sagent", "CODER")
+    assert (sagent_room / ".sagent" / "skills").resolve() == tools._SKILLS_DIR.resolve()
+
+    # Repo root is never mutated
+    bench._prepare_workspace(tools._REPO_ROOT, "claude", "RESEARCHER")
+    for dot in (".claude", ".gemini", ".sagent"):
+        assert not (tools._REPO_ROOT / dot).exists()

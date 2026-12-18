@@ -310,7 +310,7 @@ def atlas_source(
 
 
 def main() -> None:
-    """Run the ``priml-atlas`` MCP server over stdio."""
+    """Run the ``pkg-atlas`` MCP server over stdio."""
     # Pre-warm the index asynchronously so MCP initialize responds immediately.
     threading.Thread(target=get_atlas().packages, daemon=True, name="atlas-prewarm").start()
     mcp.run(transport="stdio")

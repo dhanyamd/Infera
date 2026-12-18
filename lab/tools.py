@@ -71,6 +71,17 @@ from trackinizer.runs.adapters.gemini import GeminiAdapter
 from lab._support.sagent_adapter import SagentAdapter
 
 
+_PACKAGE_DIR = Path(__file__).resolve().parent
+_REPO_ROOT = _PACKAGE_DIR.parent
+_SKILLS_DIR = _PACKAGE_DIR / "skills"
+_CLI_DOTDIRS: Mapping[str, str] = {
+    "claude": ".claude",
+    "sagent": ".sagent",
+    "gemini": ".gemini",
+    "codex": ".agents",
+}
+
+
 ADAPTERS: Dict[str, Any] = {
     "claude": ClaudeAdapter,
     "codex": CodexAdapter,
@@ -385,7 +396,13 @@ class Bench:
         })
 
     def _mcp_config(self, active_cli: str, role: str = "") -> str:
-        """Inline MCP config exposing ``pkg-atlas`` (CODER/PLANNER only) and ``wesearch`` (claude)."""
+        """Inline MCP config exposing ``pkg-atlas`` (CODER/PLANNER) and ``wesearch`` (claude/gemini).
+
+        ``sagent`` already ships native ``wesearch`` tools (``PaperSearch``,
+        ``PaperDetails``, ``PaperFetch``, ``PaperAuthor``, ``WebSearch``,
+        ``WebFetch``) directly in-process, so only ``pkg-atlas`` is attached
+        via MCP there.
+        """
         base_role = role.split(":", 1)[0].strip().upper()
         servers: Dict[str, Any] = {}
         if base_role in ("CODER", "PLANNER"):
@@ -393,12 +410,70 @@ class Bench:
                 "command": sys.executable,
                 "args": ["-m", "lab.pkg_atlas"],
             }
-        if self.wesearch and active_cli == "claude":
+        if self.wesearch and active_cli in ("claude", "gemini"):
             servers["wesearch"] = {
                 "command": sys.executable,
                 "args": ["-m", "wesearch.mcp.server"],
             }
         return json.dumps({"mcpServers": servers}) if servers else ""
+
+    def _prepare_workspace(
+        self,
+        cwd: Path,
+        active_cli: str,
+        role: str = "",
+        *,
+        tools: Optional[str] = None,
+    ) -> None:
+        """Provision packaged skills, directives, and CLI settings into ``cwd``.
+
+        Packaged skills live inside ``lab/skills/`` rather than as dotfolders
+        in the repository root. Whenever an agent runs in a turn room or
+        external workdir (never mutating ``_REPO_ROOT`` itself), this links
+        the CLI's expected skill folder and ``AGENTS.md`` into ``cwd``, and
+        writes ``.gemini/settings.json`` when driving ``gemini``.
+        """
+        if cwd == _REPO_ROOT or (tools or "").strip().lower() == "none":
+            return
+        dot_name = _CLI_DOTDIRS.get(active_cli)
+        if dot_name and _SKILLS_DIR.is_dir():
+            dot_dir = cwd / dot_name
+            dot_dir.mkdir(parents=True, exist_ok=True)
+            skills_link = dot_dir / "skills"
+            if not skills_link.exists() and not skills_link.is_symlink():
+                try:
+                    skills_link.symlink_to(_SKILLS_DIR)
+                except OSError:
+                    pass
+            if active_cli == "gemini":
+                mcp_cfg = self._mcp_config("gemini", role)
+                if mcp_cfg:
+                    settings_path = dot_dir / "settings.json"
+                    payload = json.loads(mcp_cfg)
+                    if settings_path.is_file():
+                        try:
+                            existing = json.loads(settings_path.read_text(encoding="utf-8"))
+                            if isinstance(existing, dict):
+                                merged = dict(existing.get("mcpServers") or {})
+                                merged.update(payload["mcpServers"])
+                                existing["mcpServers"] = merged
+                                payload = existing
+                        except (OSError, ValueError):
+                            pass
+                    try:
+                        settings_path.write_text(
+                            json.dumps(payload, indent=2) + "\n", encoding="utf-8"
+                        )
+                    except OSError:
+                        pass
+        agents_src = _REPO_ROOT / "AGENTS.md"
+        if agents_src.is_file() and not any(
+            (ancestor / "AGENTS.md").exists() for ancestor in (cwd, *cwd.parents)
+        ):
+            try:
+                (cwd / "AGENTS.md").symlink_to(agents_src)
+            except OSError:
+                pass
 
     # -- the environment the child gets ---------------------------------
 
@@ -504,6 +579,7 @@ class Bench:
         cwd = Path(workdir).resolve()
         if not cwd.is_dir():
             raise NotADirectoryError(f"workdir does not exist: {cwd}")
+        self._prepare_workspace(cwd, active_cli, role, tools=tools)
 
         stdin_payload = prompt
         session_id_hint = ""

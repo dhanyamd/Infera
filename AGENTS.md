@@ -1,19 +1,29 @@
-# Universal Standalone Agent & Campaign Rules (`AGENTS.md`)
+# Infera — Agent & Campaign Guidelines
 
-Any agent, model, or autonomous runner (`--cli claude|codex|gemini`, Antigravity, or fresh chat session) starting without prior conversation context operates by these rules. This file is **never modified by autonomous rounds** (`workdir_*/MUTATED_SKILL.md` is strictly per-workdir runtime output) and stays **100% topic- and discipline-agnostic** so it applies equally to any scientific or engineering domain.
+Infera is an autonomous multi-agent scientific discovery engine operating over epistemic knowledge graphs (`Trackinizer` / `trax`).
+
+## Repository Map
+
+- `lab/` — Core autonomous discovery engine:
+  - **Working Agents:** `scientist.py` (hypothesis synthesis & integration), `researcher.py` (external literature & primary-text audit), `planner.py` (experimental design & ablations), `coder.py` (empirical sandbox & GPU execution), `critic.py` (methodological & statistical adversary).
+  - **Orchestration & Graph Comprehension:** `campaign.py`, `round.py`, `explorer.py` (parallel multi-cluster comprehension), `reader.py`, `corpus.py`, `atlas.py`, `contracts.py`.
+  - **Runtime & Execution:** `tools.py` (CLI runners: `claude`, `sagent`, `gemini`, `codex`), `sandbox.py`, `modal_exec.py`.
+  - **Blind Evaluation (isolated from working agents):** `graders.py`, `chief.py`, `auditor.py`, `standard.py`, `substance.py`, `coverage.py`, `discovery.py`, `calibration.py`.
+  - **MCP & Packaged Skills:** `lab/pkg_atlas/` (`pkg-atlas` stdio MCP server for live AST/runtime package inspection of `priml` and `configgle`), `lab/skills/` (`trax`, `priml`, `configgle` skills provisioned dynamically into per-turn workspaces).
+- `tests/` — Full unit, contract, PGlite store, MCP protocol, and end-to-end campaign test suite (`uv run pytest`).
 
 ## Operational Protocol
 
-### 1. Multi-Channel External Discovery & Standard Incumbents
-- **Never treat a single preprint server or abstract snippet as the field:** Alongside complete primary texts (full derivations, methods, experimental protocols, and appendices — never abstracts alone), examine reference implementations, datasets, practitioner reports, maintained benchmarks/registries, and public correction, replication, or defect records.
-- **Benchmark against established domain workhorses first:** Evaluate every proposed mechanism head-to-head against the dominant field-proven incumbents practitioners actually rely on alongside recent challengers — never curate a comparison pool of only newer niche methods while omitting standard baselines.
+### 1. Multi-Channel External Discovery & Established Baselines
+- **Primary texts and full ecosystem evidence:** Never rely on abstracts or a single preprint server alone. Inspect complete primary derivations, experimental protocols, appendices, reference implementations, datasets, maintained benchmarks, and public replication or errata records.
+- **Head-to-head against established domain workhorses:** Benchmark every proposed mechanism directly against the field-proven incumbents practitioners actually deploy alongside recent challengers — never compare exclusively against newer niche variants while omitting standard baselines.
 
-### 2. Controls, Leak Audits, Split Balance & Fair Calibration
-- **Verify unconstrained references and shuffled/null controls first:** Whenever early results show unexpected gains or beat an unconstrained reference anomalously, immediately audit input construction, information/future leakage, ordering assumptions, and isolated structural components rather than tuning parameters blindly.
-- **Verify balanced evaluation splits:** Explicitly inspect deterministic, algebraic, or stratified split rules so target class/value distributions stay balanced across training and evaluation partitions without unintended bias or label inversion.
-- **Calibrate every rival baseline per regime:** Run a fast single-trial scale/parameter calibration sweep for every baseline in each target regime prior to multi-trial evaluation so no rival is handicapped by defaults copied from a different method family.
-- **Keep auxiliary anchors clean:** Anchor auxiliary objectives or estimators strictly on verified/clean reference observations rather than corrupting them on rejected negatives, and separate background/base-rate bias from conditional signal.
+### 2. Controls, Leak Audits & Fair Calibration
+- **Null controls and leak audits first:** Whenever early runs show unexpected gains or anomalously beat an unconstrained reference, immediately audit input construction, information or future leakage, ordering assumptions, and isolated structural components rather than tuning hyperparameters blindly.
+- **Balanced evaluation partitions:** Verify deterministic, stratified, or algebraic split rules explicitly so target distributions stay balanced across training and evaluation sets without unintended bias or label inversion.
+- **Per-regime baseline calibration:** Run a fast single-trial scale or learning-rate calibration sweep for every competing baseline in each target regime prior to multi-seed evaluation so no baseline is handicapped by defaults transferred from another method family.
+- **Clean auxiliary anchors:** Anchor auxiliary estimators or objectives strictly on verified reference observations rather than rejected negatives, separating base-rate bias from conditional signal.
 
-### 3. Boundary Stressing, Resource Parity & Honest Ablations
-- **Push past comfortable nominal passes:** Iterate through diagnostic stages past theoretical capacity ceilings, extreme load/horizon/selection regimes, and degraded measurement/precision conditions, and evaluate realistic deployment constraints (zero-modification drop-in vs lightweight constrained adaptation on fixed systems).
-- **Full resource parity & transparent ablations:** Account for every auxiliary parameter, state variable, or overhead byte-for-byte within matched budgets; confirm primary claims across multiple paired trials (`N>=6`) with two-sided statistical tests; and report null, failed, or non-essential ablations alongside positive results.
+### 3. Boundary Stressing, Resource Parity & Statistical Rigor
+- **Stress beyond nominal regimes:** Push evaluations past comfortable nominal settings — testing capacity ceilings, extended horizons, extreme load or selection regimes, degraded precision or measurement noise, and realistic deployment constraints (zero-modification drop-in vs. lightweight adaptation).
+- **Byte-for-byte resource parity & transparent ablations:** Account for every auxiliary parameter, state tensor, and compute overhead within matched budgets; confirm primary claims across paired multi-seed trials (`N >= 6`) using two-sided statistical tests; and report null, negative, or non-essential ablations alongside positive results.

@@ -36,5 +36,7 @@ build-backend = "hatchling.build"
 packages = ["lab"]
 
 [tool.pytest.ini_options]
+testpaths = ["tests"]
 python_files = ["*_test.py", "test_*.py"]
+addopts = ["-p", "tests._pg_fixtures"]
 asyncio_default_fixture_loop_scope = "session"
