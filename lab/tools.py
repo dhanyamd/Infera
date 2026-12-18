@@ -4,7 +4,7 @@ works.
 No agent here is a prompt handed to an API. Each one is a real coding-CLI
 session: it reads the graph, searches the web, pulls data, writes code
 AND its own tests, runs them, reads the failures, and writes back. The
-capability is not something we implement — `claude`, `codex` and `gemini`
+capability is not something we implement — `claude`, `gemini` and `sagent`
 already have it. What this module does is launch one, give it the room to
 work, and capture everything it did.
 
@@ -65,7 +65,6 @@ from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 from pydantic import BaseModel, Field
 
 from trackinizer.runs.adapters.claude import ClaudeAdapter
-from trackinizer.runs.adapters.codex import CodexAdapter
 from trackinizer.runs.adapters.custom_types import Adapter
 from trackinizer.runs.adapters.gemini import GeminiAdapter
 from lab._support.sagent_adapter import SagentAdapter
@@ -78,13 +77,11 @@ _CLI_DOTDIRS: Mapping[str, str] = {
     "claude": ".claude",
     "sagent": ".sagent",
     "gemini": ".gemini",
-    "codex": ".agents",
 }
 
 
 ADAPTERS: Dict[str, Any] = {
     "claude": ClaudeAdapter,
-    "codex": CodexAdapter,
     "gemini": GeminiAdapter,
     "sagent": SagentAdapter,
 }

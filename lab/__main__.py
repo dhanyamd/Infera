@@ -52,7 +52,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     )
     parser.add_argument(
         "--cli",
-        choices=["claude", "codex", "gemini", "sagent"],
+        choices=["claude", "gemini", "sagent"],
         default="claude",
         help="Underlying coding CLI runner (default: claude).",
     )
@@ -64,7 +64,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     )
     parser.add_argument(
         "--coder-cli",
-        choices=["", "claude", "codex", "gemini", "sagent"],
+        choices=["", "claude", "gemini", "sagent"],
         default="",
         help="Optional CLI override specifically for CODER (e.g. sagent).",
     )

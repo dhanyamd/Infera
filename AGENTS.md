@@ -7,7 +7,7 @@ Infera is an autonomous multi-agent scientific discovery engine operating over e
 - `lab/` — Core autonomous discovery engine:
   - **Working Agents:** `scientist.py` (hypothesis synthesis & integration), `researcher.py` (external literature & primary-text audit), `planner.py` (experimental design & ablations), `coder.py` (empirical sandbox & GPU execution), `critic.py` (methodological & statistical adversary).
   - **Orchestration & Graph Comprehension:** `campaign.py`, `round.py`, `explorer.py` (parallel multi-cluster comprehension), `reader.py`, `corpus.py`, `atlas.py`, `contracts.py`.
-  - **Runtime & Execution:** `tools.py` (CLI runners: `claude`, `sagent`, `gemini`, `codex`), `sandbox.py`, `modal_exec.py`.
+  - **Runtime & Execution:** `tools.py` (CLI runners: `claude`, `gemini`, `sagent`), `sandbox.py`, `modal_exec.py`.
   - **Blind Evaluation (isolated from working agents):** `graders.py`, `chief.py`, `auditor.py`, `standard.py`, `substance.py`, `coverage.py`, `discovery.py`, `calibration.py`.
   - **MCP & Packaged Skills:** `lab/pkg_atlas/` (`pkg-atlas` stdio MCP server for live AST/runtime package inspection of `priml` and `configgle`), `lab/skills/` (`trax`, `priml`, `configgle` skills provisioned dynamically into per-turn workspaces).
 - `tests/` — Full unit, contract, PGlite store, MCP protocol, and end-to-end campaign test suite (`uv run pytest`).

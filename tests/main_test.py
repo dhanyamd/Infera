@@ -24,14 +24,14 @@ def test_parse_args_custom() -> None:
         "--graph", "test.json",
         "--rounds", "5",
         "--turns", "10",
-        "--cli", "codex",
+        "--cli", "gemini",
         "--task", "Investigate variance",
         "--autonomy", "ask",
     ])
     assert args.graph == "test.json"
     assert args.rounds == 5
     assert args.turns == 10
-    assert args.cli == "codex"
+    assert args.cli == "gemini"
     assert args.task == "Investigate variance"
     assert args.autonomy == "ask"
 
