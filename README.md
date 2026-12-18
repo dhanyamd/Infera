@@ -4,6 +4,10 @@
 
 ###  Self Improving Autonomous Scientific Discovery over Epistemic Knowledge Graphs
 
+
+![Uploading Screenshot 2026-12-18 at 3.24.56 PM.png…]()
+
+
 </div>
 
 ---
