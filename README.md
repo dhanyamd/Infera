@@ -51,11 +51,11 @@ flowchart LR
 
 ---
 
-## Why Infera Works
+## What Sets Infera Apart
 
-- **100% Topological Visibility Before Hypothesis Generation (`atlas.py`, `explorer.py`):** Rather than cherry-picking retrieved chunks, Infera partitions the graph purely from its own connected families and islands, walks every node and cross-cluster edge in full DFS order across parallel readers, and delivers a complete structural map so distant contradictions surface naturally.
-- **Role Isolation & Typed Execution Trails (`contracts.py`, `round.py`, `coder.py`):** Working roles carry standing charters isolated in system prompts, exchange strict schemas, and route progress strictly from observed tool trails—combining live external literature inspection, core-computation preflight checks, GPU sandbox execution, and independent critique of raw code and intermediate outputs.
-- **Blind, Non-Dominated Evaluation (`graders.py`, `auditor.py`, `chief.py`, `campaign.py`):** Four isolated referees evaluate side-randomized `(Left, Right)` graph transitions across **Substance**, **Discovery**, **Coverage**, and **Calibration**, backed by deterministic row-citation checks and null-pair identity controls (`Auditor`). **Chief** forbids scalar averaging—refusing to hide a regression on one standard behind gains on three others—and carries forward explicit, falsifiable method updates naming both the target axis and the measurement that settles whether they worked.
+- **Whole-Graph Topological Comprehension (`atlas.py`, `explorer.py`)** — Instead of RAG heuristics or truncated context windows, Infera partitions connected families and isolated islands directly from graph structure, walks every node and cross-cluster bridge in parallel full-DFS passes, and maps the entire corpus before a single hypothesis is formed.
+- **Empirically Grounded Execution Trails (`contracts.py`, `round.py`, `coder.py`)** — Working roles operate under isolated system charters and strict handoff schemas where progress advances strictly from observed tool trails: live external literature checks, core-computation preflight testing, isolated GPU execution, and independent critique over raw code and intermediate states.
+- **Unreachable Pareto Evaluation (`graders.py`, `auditor.py`, `chief.py`, `campaign.py`)** — Progress is judged outside the working context on side-randomized `(Left, Right)` graph transitions by four isolated referees (**Substance**, **Discovery**, **Coverage**, **Calibration**), anchored by deterministic row-citation checks and null-pair identity controls (`Auditor`). **Chief** forbids scalar trade-offs—refusing to hide a regression on one standard behind gains on others—and distills round-to-round method updates that each declare a target axis and an observable test that could falsify them.
 
 ---
 
