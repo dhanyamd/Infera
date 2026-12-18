@@ -54,12 +54,12 @@ flowchart LR
 ## What Sets Infera Apart
 
 - **Whole-Graph Topological Comprehension (`atlas.py`, `explorer.py`)** : Instead of RAG heuristics or truncated context windows, Infera partitions connected families and isolated islands directly from graph structure, walks every node and cross-cluster bridge in parallel full-DFS passes, and maps the entire corpus before a single hypothesis is formed.
-- **Empirically Grounded Execution Trails (`contracts.py`, `round.py`, `coder.py`)** : Working roles operate under isolated system charters and strict handoff schemas where progress advances strictly from observed tool trails: live external literature checks, core-computation preflight testing, isolated GPU execution, and independent critique over raw code and intermediate states.
+- **Empirically Grounded Execution Trails (`contracts.py`, `round.py`, `coder.py`)** : Working roles operate under isolated system charters and strict handoff schemas where progress advances strictly from observed tool trails: live external literature checks, core computation preflight testing, isolated GPU execution, and independent critique over raw code and intermediate states.
 - **Orthogonal Scientific Standards (`substance.py`, `discovery.py`, `coverage.py`, `calibration.py`)** : Rather than collapsing science into a single tunable score, Infera isolates four irreducible properties:
-- **Substance** (*the capacity to be wrong*—claims that commit to explicit refuting states rather than hedged prose true under any outcome)
-- **Discovery** (*removing real uncertainty*—cross-cluster insights separated from live rivals by discriminating experiments, never unrun ideas or copied literature)
-- **Coverage** (*the map against the external territory*—measuring internal claims against the outside field so tidy closed bubbles cannot mistake rediscovery for progress)
-- **Calibration** (*knowing what to lean on*—graduated confidence anchored to independent evidence rather than uniform overclaiming). A gain on one never compensates for a regression on another.
+- **Substance** (the capacity to be wrong claims that commit to explicit refuting states rather than hedged prose true under any outcome)
+- **Discovery** (removing real uncertaintycross-cluster insights separated from live rivals by discriminating experiments, never unrun ideas or copied literature)
+- **Coverage** (the map against the external territory* measuring internal claims against the outside field so tidy closed bubbles cannot mistake rediscovery for progress)
+- **Calibration** (knowing what to lean on graduated confidence anchored to independent evidence rather than uniform overclaiming). A gain on one never compensates for a regression on another.
 
 ---
 
