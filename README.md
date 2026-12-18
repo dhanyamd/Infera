@@ -2,20 +2,15 @@
 
 # INFERA
 
-### Autonomous Scientific Discovery & Empirical Falsification at Scale
+### Autonomous Scientific Discovery over Epistemic Graphs
 
 </div>
 
 ---
 
-Frontier AI systems excel at answering isolated questions, yet autonomous scientific discovery remains fundamentally brittle. Single-agent loops break down at four predictable boundaries:
+Most research agents fail for structural reasons, not reasoning strength: they read truncated fragments instead of global problem topology, mistake literature synthesis for novelty, test claims inside uncalibrated proxy runs, and judge progress inside the same context they write into.
 
-1. **Fragmented Context:** Reading only top-k snippets leaves cross-domain tensions and structural contradictions invisible across large bodies of prior work.
-2. **Rediscovery Confused with Novelty:** Literature summaries frequently mistake existing methods or long-settled negative results for new research frontiers.
-3. **Uncalibrated Empirical Loops:** Unchecked experiment scripts quietly drift toward convenient proxies, miss domain incumbents, or fail on subtle leakage and split bugs.
-4. **Corrupted Self-Evaluation:** Agents asked to judge progress inside the same context they write into optimize the metric rather than the science.
-
-**Infera** resolves these bottlenecks by coordinating a specialized research collective across **topological graph decomposition**, **primary-literature synthesis**, **isolated GPU experimentation**, and **blinded multi-axis evaluation**—turning raw hypotheses, papers, code commits, and experimental outcomes into cumulative scientific progress.
+**Infera** organizes discovery as a structured multi-agent system over an evolving epistemic graph—pairing full-topology comprehension and primary-literature grounding with isolated GPU experimentation, independent critique, and blinded multi-axis evaluation.
 
 ---
 
@@ -23,21 +18,21 @@ Frontier AI systems excel at answering isolated questions, yet autonomous scient
 
 ```mermaid
 flowchart LR
-    G0[("Research Graph\n(State t)")] --> EXP["Explorer\nTopological Decomposition"]
+    G0[("Epistemic Graph\n(State t)")] --> EXP["Explorer\nTopological Decomposition"]
 
-    subgraph DISCOVERY["Autonomous Discovery Wavefront"]
+    subgraph DISCOVERY["Discovery Wavefront"]
         direction LR
         EXP --> SCI["Scientist\nCross-Cluster Synthesis"]
         SCI <-->|"Prior Art & Counter-Evidence"| RES["Researcher\nPrimary Literature"]
         SCI --> PLN["Planner\nBaselines & Controls"]
         PLN --> COD["Coder\nPreflight & Compute"]
-        COD --> CRT["Critic\nStatistical Adversary"]
+        COD --> CRT["Critic\nStatistical Review"]
         CRT -->|"Revise Code"| COD
         CRT -->|"Refine Design"| PLN
         CRT -->|"Cleared"| SCI
     end
 
-    SCI -->|"Provenance-Linked Commits"| G1[("Research Graph\n(State t + 1)")]
+    SCI --> G1[("Epistemic Graph\n(State t + 1)")]
 
     subgraph EVAL["Orthogonal Evaluation Plane"]
         direction TB
@@ -46,42 +41,31 @@ flowchart LR
         REF --> CHF
     end
 
-    G0 & G1 -->|"Side-Randomized Pair"| REF
-    CHF -.->|"Falsifiable Method Update"| SCI
+    G0 & G1 -->|"Randomized Pair"| REF
+    CHF -.->|"Method Update"| SCI
 ```
-
----
-
-## Core Capabilities
-
-### Full-Topology Graph Comprehension
-Instead of truncating long research histories or relying on naive retrieval chunks, Infera partitions connected inquiry families and isolated islands algorithmically, dispatches parallel read-only explorer passes, and builds a unified cross-cluster map. Hypothesis generation operates with global visibility across every open question, belief, paper, and prior experiment.
-
-### Deep Prior-Art & Baseline Grounding
-Before spending compute on an idea, **Researcher** inspects full primary publications—derivations, appendices, reference codebases, maintained benchmarks, and public errata—recording both supporting evidence and refutations. **Planner** translates grounded fronts into decisive protocols calibrated against established domain incumbents under matched compute and parameter budgets.
-
-### Preflighted Empirical Execution
-**Coder** inspects live library internals and external specifications before writing experiment code, runs an automated core-logic preflight check to catch structural bugs early, and scales validated sweeps onto isolated local environments or cloud GPU sandboxes while preserving seeds, raw traces, and code revisions.
-
-### Methodological & Statistical Critique
-Before any finding updates a belief, **Critic** examines the actual code, data splits, numerical behavior, and control arms rather than trusting narrative summaries—routing execution flaws back to **Coder** or protocol flaws back to **Planner**.
-
-### Blinded Multi-Axis Evaluation & Pareto Reconciliation
-Evaluation is structurally separated from the working collective. Four independent referees score randomized `(Before, After)` transitions along orthogonal axes—**Substance**, **Discovery**, **Coverage**, and **Calibration**—enforcing non-domination across all four dimensions so regressions on one front cannot hide behind gains on another, while distilling falsifiable method updates for subsequent rounds.
 
 ---
 
 ## Research Collective
 
-| Role | Module | Responsibility |
+| Role | Module | Scope |
 | :--- | :--- | :--- |
-| **Explorer** | `lab/explorer.py` | Partitions connected families and islands (`atlas.py`) and synthesizes a lossless global structural map via parallel reads. |
-| **Scientist** | `lab/scientist.py` | Surfaces cross-cluster contradictions as falsifiable fronts and integrates only independently cleared empirical outcomes into calibrated beliefs. |
-| **Researcher** | `lab/researcher.py` | Grounds hypotheses against primary papers, derivations, reference codebases, and benchmark errata before compute allocation. |
-| **Planner** | `lab/planner.py` | Designs falsifiable experiments with established incumbents, per-regime calibration sweeps, null controls, and matched budgets. |
-| **Coder** | `lab/coder.py` | Inspects API internals, runs preflight checks, executes local or cloud GPU sweeps (`sandbox.py`, `modal_exec.py`), and preserves reproducible artifacts. |
-| **Critic** | `lab/critic.py` | Independently stress-tests executed code, splits, numerics, and statistical tests prior to integration. |
-| **Referees & Chief** | `lab/graders.py` · `lab/chief.py` | Blind before/after evaluators across four orthogonal standards paired with non-dominated verdict reconciliation and null-pair calibration (`auditor.py`). |
+| **Explorer** | `lab/explorer.py` | Partitions connected families and islands (`atlas.py`) via parallel reads so frontier selection sees the entire graph. |
+| **Scientist** | `lab/scientist.py` | Surfaces cross-cluster tensions into falsifiable research fronts and integrates cleared empirical outcomes into calibrated beliefs. |
+| **Researcher** | `lab/researcher.py` | Inspects full primary texts, derivations, reference implementations, and benchmark errata before compute is allocated. |
+| **Planner** | `lab/planner.py` | Formulates controlled experimental designs calibrated against established domain incumbents under matched budgets. |
+| **Coder** | `lab/coder.py` | Inspects live API internals, validates core logic with automated preflight checks, and runs sweeps on local or cloud GPU compute (`sandbox.py`, `modal_exec.py`). |
+| **Critic** | `lab/critic.py` | Stress-tests executed code, data splits, numerical stability, and statistical power prior to integration. |
+| **Referees & Chief** | `lab/graders.py` · `lab/chief.py` | Scores blinded `(Before, After)` transitions independently across **Substance**, **Discovery**, **Coverage**, and **Calibration** without scalar averaging, paired with null-pair calibration (`auditor.py`). |
+
+---
+
+## Key Design Choices
+
+- **Global Topology First:** Connected-component decomposition and parallel cluster mapping ensure hypotheses emerge from cross-cluster tensions across the whole corpus rather than local retrieval bias.
+- **No Unchecked Integration:** Belief updates are gated on observed external literature checks, passing preflight and sandboxed GPU execution traces, and independent review of raw outputs.
+- **Firewall & Non-Domination:** Evaluators are unreachable from the discovery loop and hold orthogonal axes without weighted sums, so gains on one standard cannot mask regressions on another; round-to-round method updates must declare both a target axis and an observable test.
 
 ---
 
@@ -98,7 +82,7 @@ uv run python -m trackinizer.server \
   --no-auth \
   --log-level WARNING
 
-# 2. Launch an autonomous discovery campaign
+# 2. Launch a discovery campaign
 uv run infera \
   --url http://127.0.0.1:8837 \
   --rounds 3 \
@@ -107,7 +91,7 @@ uv run infera \
   --workdir workdir_run1
 ```
 
-Run the test suite:
+Run tests:
 
 ```bash
 uv run pytest
