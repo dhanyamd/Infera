@@ -14,7 +14,7 @@ As research corpora grow into thousands of interdependent claims, papers, experi
 1. **Myopic Discovery & Unchallenged Results** : Agents retrieving local text fragments miss structural contradictions bridging distant lines of work, mistake rediscovered literature (*known to whom?*) for new insight, and accept experiments simply because scripts terminated without testing what could refute the underlying mechanism.
 2. **Scalar Illusion & Self-Referential Progress** : Systems that summarize progress into a single score—or evaluate outputs inside the same context where agents generate them allow gains in volume or confident prose to mask regressions in evidence, calibration, or experimental rigor.
 
-**Infera** is designed from first principles so that neither discovery nor progress can be faked: every round begins with full topological comprehension of the entire epistemic graph, drives hypotheses through external primary-literature reconstruction, matched-budget GPU experimentation, and independent critique, and measures real scientific climb through an unreachable, non-dominated four-axis evaluation plane.
+**Infera** is designed from first principles as the first unified autonomous research architecture where neither discovery nor progress can be faked: prior systems rely on local retrieval slices, self-graded proxy runs, or scalar benchmark averages, whereas every round in Infera begins with full topological comprehension of the entire epistemic graph, drives hypotheses through external primary-literature reconstruction, matched-budget GPU experimentation, and independent critique, and measures genuine scientific climb through an unreachable, non-dominated four-axis evaluation plane.
 
 ---
 
