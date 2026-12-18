@@ -2,7 +2,7 @@
 
 # INFERA
 
-### Autonomous Scientific Discovery & Empirical Verification at Scale
+### Autonomous Scientific Discovery & Empirical Falsification at Scale
 
 </div>
 
@@ -15,7 +15,7 @@ Frontier AI systems excel at answering isolated questions, yet autonomous scient
 3. **Uncalibrated Empirical Loops:** Unchecked experiment scripts quietly drift toward convenient proxies, miss domain incumbents, or fail on subtle leakage and split bugs.
 4. **Corrupted Self-Evaluation:** Agents asked to judge progress inside the same context they write into optimize the metric rather than the science.
 
-**Infera** resolves these bottlenecks by coordinating an epistemic collective across **topological graph decomposition**, **primary-literature grounding**, **isolated GPU experimentation**, and **blinded multi-axis evaluation**—turning raw hypotheses, papers, code commits, and experimental outcomes into cumulative scientific progress.
+**Infera** resolves these bottlenecks by coordinating a specialized research collective across **topological graph decomposition**, **primary-literature synthesis**, **isolated GPU experimentation**, and **blinded multi-axis evaluation**—turning raw hypotheses, papers, code commits, and experimental outcomes into cumulative scientific progress.
 
 ---
 
@@ -63,11 +63,11 @@ Before spending compute on an idea, **Researcher** inspects full primary publica
 ### Preflighted Empirical Execution
 **Coder** inspects live library internals and external specifications before writing experiment code, runs an automated core-logic preflight check to catch structural bugs early, and scales validated sweeps onto isolated local environments or cloud GPU sandboxes while preserving seeds, raw traces, and code revisions.
 
-### Methodological & Statistical Defense
+### Methodological & Statistical Critique
 Before any finding updates a belief, **Critic** examines the actual code, data splits, numerical behavior, and control arms rather than trusting narrative summaries—routing execution flaws back to **Coder** or protocol flaws back to **Planner**.
 
 ### Blinded Multi-Axis Evaluation & Pareto Reconciliation
-Evaluation is structurally separated from the working collective. Four independent referees score randomized `(Before, After)` transitions along orthogonal axes—**Substance**, **Discovery**, **Coverage**, and **Calibration**—enforcing non-domination across all four dimensions so regressions on one front cannot hide behind gains on another, while distilling falsifiable operational updates for subsequent rounds.
+Evaluation is structurally separated from the working collective. Four independent referees score randomized `(Before, After)` transitions along orthogonal axes—**Substance**, **Discovery**, **Coverage**, and **Calibration**—enforcing non-domination across all four dimensions so regressions on one front cannot hide behind gains on another, while distilling falsifiable method updates for subsequent rounds.
 
 ---
 
@@ -79,7 +79,7 @@ Evaluation is structurally separated from the working collective. Four independe
 | **Scientist** | `lab/scientist.py` | Surfaces cross-cluster contradictions as falsifiable fronts and integrates only independently cleared empirical outcomes into calibrated beliefs. |
 | **Researcher** | `lab/researcher.py` | Grounds hypotheses against primary papers, derivations, reference codebases, and benchmark errata before compute allocation. |
 | **Planner** | `lab/planner.py` | Designs falsifiable experiments with established incumbents, per-regime calibration sweeps, null controls, and matched budgets. |
-| **Coder** | `lab/coder.py` | Verifies API internals, executes preflight checks, runs local or cloud GPU sweeps (`sandbox.py`, `modal_exec.py`), and preserves reproducible artifacts. |
+| **Coder** | `lab/coder.py` | Inspects API internals, runs preflight checks, executes local or cloud GPU sweeps (`sandbox.py`, `modal_exec.py`), and preserves reproducible artifacts. |
 | **Critic** | `lab/critic.py` | Independently stress-tests executed code, splits, numerics, and statistical tests prior to integration. |
 | **Referees & Chief** | `lab/graders.py` · `lab/chief.py` | Blind before/after evaluators across four orthogonal standards paired with non-dominated verdict reconciliation and null-pair calibration (`auditor.py`). |
 
