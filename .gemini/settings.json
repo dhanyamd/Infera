@@ -1,0 +1,14 @@
+{
+  "mcpServers": {
+    "wesearch": {
+      "command": "uv",
+      "args": [
+        "run",
+        "--no-sync",
+        "python",
+        "-m",
+        "wesearch.mcp.server"
+      ]
+    }
+  }
+}
