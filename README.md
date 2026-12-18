@@ -8,13 +8,13 @@
 
 ---
 
-Modern AI can generate hypotheses, summarize papers, and write code—yet true autonomous scientific discovery remains unsolved because **every conventional agent loop breaks at the exact points where real science gets hard**:
+Modern AI can generate hypotheses, summarize papers, and write code yet true autonomous scientific discovery remains unsolved because every conventional agent loop breaks at the exact points where real science gets hard:
 
-1. **Fragmented Context & Novelty Illusions** — Top-*k* retrieval only sees isolated slices of large research corpora, missing the structural tensions linking distant lines of work. Without full topological visibility and primary-literature reconstruction, agents rediscover established results, build on obsolete assumptions, or treat exiting scripts as evidence without testing what could refute the mechanism.
-2. **Self-Grading & Scalar Metric Mirage** — Evaluating research inside the same context that generated it lets agents optimize for the rubric instead of the truth. Collapsing experimental substance, frontier novelty, corpus coverage, and uncertainty calibration into a single scalar score hides quiet regressions in rigor behind higher volume and confident prose.
-3. **Accumulating Prompt Drift Instead of Learning** — Without blinded before/after comparisons and falsifiable method updates, multi-round agent loops accumulate uncalibrated heuristics rather than compounding real scientific capability.
+1. **Fragmented Context & Novelty Illusions** : Top-k retrieval only sees isolated slices of large research corpora, missing the structural tensions linking distant lines of work. Without full topological visibility and primary-literature reconstruction, agents rediscover established results, build on obsolete assumptions, or treat exiting scripts as evidence without testing what could refute the mechanism.
+2. **Self-Grading & Scalar Metric Mirage** : Evaluating research inside the same context that generated it lets agents optimize for the rubric instead of the truth. Collapsing experimental substance, frontier novelty, corpus coverage, and uncertainty calibration into a single scalar score hides quiet regressions in rigor behind higher volume and confident prose.
+3. **Accumulating Prompt Drift Instead of Learning** : Without blinded before/after comparisons and falsifiable method updates, multi-round agent loops accumulate uncalibrated heuristics rather than compounding real scientific capability.
 
-**Infera** is built from first principles to close all three gaps simultaneously—pairing **100% DFS topological comprehension** across the entire epistemic graph with **primary-text prior-art reconstruction**, **matched-budget GPU experimentation**, **independent statistical critique**, and an **unreachable, Pareto-reconciled four-axis evaluation plane** where neither discovery nor progress can be faked.
+Infera is built from first principles to close all three gaps—uniting full-graph topological comprehension to surface hidden cross-cluster reasoning, deep primary-literature reasoning, matched-budget GPU experimentation, and rigorous multi-perspective critique to turn fragmented evidence into genuine frontier breakthroughs.
 
 ---
 
@@ -53,9 +53,9 @@ flowchart LR
 
 ## What Sets Infera Apart
 
-- **Whole-Graph Topological Comprehension (`atlas.py`, `explorer.py`)** — Instead of RAG heuristics or truncated context windows, Infera partitions connected families and isolated islands directly from graph structure, walks every node and cross-cluster bridge in parallel full-DFS passes, and maps the entire corpus before a single hypothesis is formed.
-- **Empirically Grounded Execution Trails (`contracts.py`, `round.py`, `coder.py`)** — Working roles operate under isolated system charters and strict handoff schemas where progress advances strictly from observed tool trails: live external literature checks, core-computation preflight testing, isolated GPU execution, and independent critique over raw code and intermediate states.
-- **Unreachable Pareto Evaluation (`graders.py`, `auditor.py`, `chief.py`, `campaign.py`)** — Progress is judged outside the working context on side-randomized `(Left, Right)` graph transitions by four isolated referees (**Substance**, **Discovery**, **Coverage**, **Calibration**), anchored by deterministic row-citation checks and null-pair identity controls (`Auditor`). **Chief** forbids scalar trade-offs—refusing to hide a regression on one standard behind gains on others—and distills round-to-round method updates that each declare a target axis and an observable test that could falsify them.
+- **Whole-Graph Topological Comprehension (`atlas.py`, `explorer.py`)** : Instead of RAG heuristics or truncated context windows, Infera partitions connected families and isolated islands directly from graph structure, walks every node and cross-cluster bridge in parallel full-DFS passes, and maps the entire corpus before a single hypothesis is formed.
+- **Empirically Grounded Execution Trails (`contracts.py`, `round.py`, `coder.py`)** : Working roles operate under isolated system charters and strict handoff schemas where progress advances strictly from observed tool trails: live external literature checks, core-computation preflight testing, isolated GPU execution, and independent critique over raw code and intermediate states.
+- **Unreachable Pareto Evaluation (`graders.py`, `auditor.py`, `chief.py`, `campaign.py`)** : Progress is judged outside the working context on side-randomized `(Left, Right)` graph transitions by four isolated referees (**Substance**, **Discovery**, **Coverage**, **Calibration**), anchored by deterministic row-citation checks and null-pair identity controls (`Auditor`). **Chief** forbids scalar trade-offs—refusing to hide a regression on one standard behind gains on others—and distills round-to-round method updates that each declare a target axis and an observable test that could falsify them.
 
 ---
 
