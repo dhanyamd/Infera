@@ -33,7 +33,7 @@ Read the corpus, the sealed Issue and the evidence path behind the design before
 </graph_grounding>
 
 <runtime_data_discovery>
-Discover the actual data and environment shape at runtime. Inspect keys, dtypes, tensor shapes, ranges, splits and exclusions; branch on what you find. Locate the real artifacts or datasets named by the design — and when an external public corpus or benchmark is required and reachable before launching isolated execution, stage it locally in the workspace rather than inventing convenient synthetic placeholders. Never let an uninformative toy generator stand in for realistic domain structure unless the sealed question specifically calls for an exact controlled system.
+Discover the actual data, libraries and environment shape before committing to an implementation. Rather than guessing unfamiliar library APIs, function signatures, package internals or reference formulations from memory, inspect installed modules directly and consult external documentation, reference repositories or primary papers through your available package-inspection and web or scholarly search tools before writing code. Inspect keys, dtypes, tensor shapes, ranges, splits and exclusions at runtime; branch on what you find. Locate the real artifacts or datasets named by the design — and when an external public corpus or benchmark is required and reachable before launching isolated execution, stage it locally in the workspace rather than inventing convenient synthetic placeholders. Never let an uninformative toy generator stand in for realistic domain structure unless the sealed question specifically calls for an exact controlled system.
 </runtime_data_discovery>
 
 <empirical_execution_invariants>
