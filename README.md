@@ -2,7 +2,7 @@
 
 # INFERA
 
-### Autonomous Scientific Discovery over Self Improving Epistemic Knowledge Graphs
+###  Self Improving Autonomous Scientific Discovery over Epistemic Knowledge Graphs
 
 </div>
 
