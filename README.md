@@ -119,8 +119,8 @@ Infera/
 │   ├── atlas.py                # Connected component & island graph partitioning
 │   ├── reader.py               # Live HTTP & snapshot graph reader + DFS renderer
 │   ├── corpus.py               # Materialized local graph traversal & path query engine (`graph.py`)
-│   ├── explorer.py             # Parallel multi-cluster full-DFS comprehension engine
-│   ├── scientist.py            # Cross-cluster synthesis & belief integration agent
+│   ├── explorer.py             # Parallel cluster-by-cluster full-DFS comprehension engine
+│   ├── scientist.py            # Hypothesis synthesis, open-front & belief integration agent
 │   ├── researcher.py           # Primary literature, prior-art & benchmark agent
 │   ├── planner.py              # Experimental design, baseline & control architect
 │   ├── coder.py                # API grounding, preflight checks & compute engineer
@@ -141,30 +141,9 @@ Infera/
 │   │   ├── __main__.py
 │   │   ├── indexer.py          # AST + runtime config & symbol indexer with cache
 │   │   ├── models.py           # Typed inspection & search models
-│   │   └── server.py           # Zero-$defs stdio MCP server (`pkg-atlas`)
+│   │   └── server.py           # custom stdio MCP server built around a cached AST + runtime MRO indexer:it safely indexes installed packages
 │   ├── skills/                 # Packaged domain skills provisioned dynamically per turn
-│   └── _support/               # CLI adapters & offline reference graph fixtures
+│   └── _support/               # Runtime adapters & reference graph fixtures
 └── tests/                      # Full unit, contract, database, MCP & end-to-end suite
-    ├── conftest.py             # Shared embedded database fixtures
-    ├── system_test.py          # Cross-role charter, schema, routing & firewall invariants
-    ├── main_test.py            # CLI parsing & entrypoint tests
-    ├── campaign_test.py        # Multi-round progression, quota-wall & carryover tests
-    ├── round_test.py           # Wavefront scheduling, repair & closure ledger tests
-    ├── contracts_test.py       # Envelope validation & role discovery tests
-    ├── atlas_test.py           # Cluster partitioning & island decomposition tests
-    ├── reader_test.py          # Snapshot, rendering & DFS cluster ordering tests
-    ├── corpus_test.py          # Local graph query & traversal tests
-    ├── explorer_test.py        # Multi-cluster comprehension & coverage tests
-    ├── scientist_test.py       # Scientist charter & epistemic edge tests
-    ├── researcher_test.py      # Researcher charter & external lookup tests
-    ├── planner_test.py         # Planner charter & experimental design tests
-    ├── coder_test.py           # Preflight check, crash handling & review routing tests
-    ├── critic_test.py          # Critic charter & objection/clearance tests
-    ├── graders_test.py         # Side-randomization & citation check tests
-    ├── auditor_test.py         # Reliability, position-bias & null-pair audit tests
-    ├── standard_test.py        # Metric vocabulary & fingerprint tests
-    ├── pkg_atlas_test.py       # Indexer & live stdio MCP roundtrip tests
-    ├── sandbox_test.py         # Sandbox isolation & timeout tests
-    ├── sagent_adapter_test.py  # Adapter routing, skill provisioning & MCP tests
-    └── endtoend_test.py        # Full multi-turn discovery round integration tests
+   
 ```
