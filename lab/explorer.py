@@ -39,7 +39,7 @@ class BatchDigest(BaseModel):
 CHARTER = """\
 You are reading one or more clusters of a knowledge graph in full DFS order so a Research Scientist can reason over the entire graph without missing anything.
 
-Read every node's content and every directed edge — both inside each cluster and crossing into outside clusters. Understand what is being claimed, tested, assumed, or contradicted about the subject itself, how ideas flow along edges, and how cross-cluster edges connect distant lines of work. Ground everything in concrete handles (`Kind#number`). Do not audit database formatting or invent anything absent from the graph. Return ONLY JSON matching the requested schema.
+Read every node's content and every directed edge — both inside each cluster and crossing into outside clusters. When a cluster or chunk spans multiple distinct sub-families or nested lines of inquiry, preserve each distinct lineage and specialized thread explicitly rather than collapsing the entire chunk into its highest-degree hub. Surface non-obvious anomalies, under-explored lineages across every record kind present, and concrete cross-cluster bridges. Ground everything in concrete handles (`Kind#number` and `family:Kind#number` where shown). Do not audit database formatting or invent anything absent from the graph. Return ONLY JSON matching the requested schema.
 """
 
 
@@ -106,7 +106,9 @@ def _projection_keys(data: dict[str, Any]) -> frozenset[str]:
 def _format_chunk(data: dict[str, Any], partition: str, key: str, title: str,
                   chunk_handles: Sequence[str], full_member_set: set[str],
                   home: Dict[str, str], part_idx: int, part_total: int,
-                  proj_keys: frozenset[str]) -> str:
+                  proj_keys: frozenset[str],
+                  family_home: Optional[Dict[str, str]] = None,
+                  family_titles: Optional[Dict[str, str]] = None) -> str:
     chunk_set = set(chunk_handles)
     seen_e: set[Tuple[str, str, str]] = set()
     internal_edges: List[dict[str, Any]] = []
@@ -131,8 +133,20 @@ def _format_chunk(data: dict[str, Any], partition: str, key: str, title: str,
         f"(chunk_records={len(chunk_handles)}, cluster_total={len(full_member_set)}, "
         f"internal_edges={len(internal_edges)}, cross_cluster_edges={len(boundary_edges)}) "
         f":: {title} ===",
-        "RECORDS (DFS order):",
     ]
+    if family_home and partition != "family":
+        fam_counts: Dict[str, int] = collections.Counter()
+        for h in chunk_handles:
+            fk = family_home.get(h)
+            if fk:
+                fam_counts[fk] += 1
+        if len(fam_counts) > 1:
+            lines.append(f"DISTINCT TOPIC SUB-FAMILIES IN THIS CHUNK ({len(fam_counts)}):")
+            for fk, cnt in sorted(fam_counts.items(), key=lambda kv: (-kv[1], kv[0])):
+                ftitle = (family_titles or {}).get(fk, "")
+                label = f" :: {ftitle}" if ftitle else ""
+                lines.append(f"  family:{fk} (records_in_chunk={cnt}){label}")
+    lines.append("RECORDS (DFS order):")
     for h in chunk_handles:
         row = data["by_id"].get(h)
         if row:
@@ -161,7 +175,26 @@ def plan_batches(data: dict[str, Any],
                  ) -> Tuple[str, List[Dict[str, Any]]]:
     """Partition 100% of records and edges into lossless DFS cluster batches."""
     limit = max(1, int(budget_chars))
+    clusters_meta, sub_kind, _ = corpus._partitions(data)
     partition, groups, home = _partition_groups(data)
+    family_home: Optional[Dict[str, str]] = None
+    family_titles: Optional[Dict[str, str]] = None
+    if sub_kind == "family" and partition != "family":
+        rooted_keys = {
+            str(g["key"]) for g in clusters_meta.get("groups", ())
+            if isinstance(g.get("root"), dict)
+        }
+        family_home = {
+            h: fk for h, fk in (clusters_meta.get("home") or {}).items()
+            if fk in rooted_keys
+        }
+        family_titles = {
+            str(g["key"]): " ".join(
+                str((g.get("root") or g.get("head") or data["by_id"].get(str(g["key"])) or {}).get("title") or "").split()
+            )
+            for g in clusters_meta.get("groups", ())
+            if str(g["key"]) in rooted_keys
+        }
     proj_keys = _projection_keys(data)
     units: List[Dict[str, Any]] = []
 
@@ -174,7 +207,8 @@ def plan_batches(data: dict[str, Any],
         ordered = _dfs_member_order(data, members, key if key in member_set else None)
 
         full_text = _format_chunk(data, partition, key, title, ordered,
-                                  member_set, home, 1, 1, proj_keys)
+                                  member_set, home, 1, 1, proj_keys,
+                                  family_home=family_home, family_titles=family_titles)
         if len(full_text) <= limit or len(ordered) <= 1:
             units.append({
                 "clusters": [f"{partition}:{key}"],
@@ -187,7 +221,8 @@ def plan_batches(data: dict[str, Any],
             parts = [ordered[i:i + step] for i in range(0, len(ordered), step)]
             for idx, chunk in enumerate(parts, start=1):
                 chunk_text = _format_chunk(data, partition, key, title, chunk,
-                                           member_set, home, idx, len(parts), proj_keys)
+                                           member_set, home, idx, len(parts), proj_keys,
+                                           family_home=family_home, family_titles=family_titles)
                 units.append({
                     "clusters": [f"{partition}:{key} (part {idx}/{len(parts)})"],
                     "record_count": len(chunk),
