@@ -4,6 +4,8 @@
 
 ###  Self Improving Autonomous Scientific Discovery over Epistemic Knowledge Graphs
 
+<img width="1540" height="1040" alt="image" src="https://github.com/user-attachments/assets/8ab26604-fce1-4e9c-a2c3-1042de9240c9" />
+
 </div>
 
 ---
