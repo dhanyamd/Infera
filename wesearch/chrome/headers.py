@@ -22,6 +22,7 @@ from typing import Final, Literal
 
 import base64
 import hashlib
+import os
 import sys
 
 
@@ -280,15 +281,15 @@ def chrome_headers_for_google(
       headers: The Google-only header map.
 
     """
-    return {
+    headers: dict[str, str] = {
         "x-browser-channel": "stable",
         "x-browser-year": str(datetime.now(UTC).year),
-        "x-browser-validation": _validation(
-            chrome_user_agent(major, platform),
-            platform,
-        ),
         "x-client-data": x_client_data,
     }
+    validation = _validation(chrome_user_agent(major, platform), platform)
+    if validation:
+        headers["x-browser-validation"] = validation
+    return headers
 
 
 def chrome_headers_for_host(
@@ -314,12 +315,10 @@ def chrome_headers_for_host(
 
 
 def _validation(user_agent: str, platform: ChromePlatform) -> str:
-    """Compute ``x-browser-validation``: ``base64(sha1(api_key + UA))``."""
-    # Per-platform Google API keys hard-coded in Chrome (see the module References).
-    api_key = {
-        "Windows": "AIzaSyA2KlwBX3mkFo30om9LUFYQhpqLoa_BNhE",
-        "Linux": "AIzaSyBqJZh-7pA44blAaAkH6490hUFOwX0KCYM",
-        "macOS": "AIzaSyDr2UxVnv_U85AbhhY8XSHSIavUW0DC-sY",
-    }[platform]
+    """Compute ``x-browser-validation``: ``base64(sha1(api_key + UA))`` when configured."""
+    _ = platform
+    api_key = os.environ.get("WESEARCH_CHROME_VALIDATION_KEY", "").strip()
+    if not api_key:
+        return ""
     data = (api_key + user_agent).encode()
     return base64.b64encode(hashlib.sha1(data).digest()).decode()  # noqa: S324 -- Chrome compatibility requires this exact SHA-1 validation formula.
