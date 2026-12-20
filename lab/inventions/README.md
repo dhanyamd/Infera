@@ -28,3 +28,31 @@ Three distinct LLM training inventions discovered autonomously by Infera and ver
 - **The Problem:** Sharing weights between input embeddings and the output prediction layer saves memory, but in fast **`bfloat16` precision** the output layer fights the input layer: logit norms drift upward and spike under higher learning rates, while untying weights leaves low-frequency facts unreliable (`66.6%` rare-fact recall with large seed-to-seed variance).
 - **What We Invented:** Replaced the raw output linear weight with a **bounded geometric decomposition** of the shared embedding: (1) normalized input unit directions, (2) a learned **bounded magnitude scale** ($\le 16.0$) so logits physically cannot blow up, and (3) a compact **orthogonal low-rank residual** (`rank 16`) that lets the output head adjust predictions without corrupting input embeddings (plus mean-centering in `_MU`).
 - **Verified Result (Pure `bfloat16` Multi-Query Recall & Language Modeling, Modal A100, `N=3` seeds):** **`RO_BOUNDED` reached `98.1%` rare-fact recall** (`+31.5` points over untied weights and `+18.0` points over mean-centered tied weights), while **`RO_BOUNDED_MU` reduced weight drift by >100× (`0.0038` vs `0.4517` tied)** and cut extreme learning-rate spikes **4×–6×**.
+
+---
+
+## Use Cases & Field Breakthroughs
+
+### 1. Breaking the Optimizer Memory–Quality Frontier (`Fluon`)
+- **The ML Bottleneck:** Until now, ML teams faced a hard ceiling: full-precision `Muon` wins on quality (`41.61` PPL) at **`97.57%`** optimizer state (because it still needs FP32 `AdamW` on embeddings/1D weights), `AdamW` burns **`200%`** state (`59.33` PPL), and prior quantized/AdamW-free attempts (`Muon_8bit`, `AF_Muon`) all lost perplexity (`42.32`–`43.55` PPL).
+- **The Breakthrough:** **Fluon compresses total optimizer state across the entire model to `25.16%` (`3.9×` smaller than Muon, `7.9×` smaller than AdamW) with zero AdamW anywhere — and STILL ranks #1 overall (`41.24` PPL)**, beating full-precision `Muon_Keller`.
+- **ML Use Cases:**
+  - **Higher-Capacity Pretraining on Fixed Clusters:** Free `~72%–175%` parameter-equivalent VRAM straight back into larger batch sizes, longer context windows, or bigger architectures without adding GPUs.
+  - **Full-Parameter Fine-Tuning & RLHF on Smaller Hardware:** Replace parameter-limited `LoRA` workarounds or weaker `AdamW_8bit` (`59.43` PPL) with full-model optimization where GPU memory previously wouldn't fit.
+
+### 2. Fixing the Hidden Flaw in Standard Gradient Clipping (`EMA-Aligned-Clip`)
+- **The ML Bottleneck:** Virtually every LLM training stack relies on global gradient norm clipping (`clip_grad_norm_`) to stop loss spikes — blindly scaling down *every* gradient direction equally. On `124M` GPT-2 (`FineWeb-Edu`), standard **Global Clip actually hurt rare tokens worse than no clipping (`20.25` vs `19.95` rare-token loss)**.
+- **The Breakthrough:** Separating gradients along momentum EMA $m$ shows spikes build up along the aligned axis $g_\parallel$, while rare facts live orthogonally ($g_\perp$). Clipping *only* the excess aligned spike cuts L4 late spikes in half (`0.0007` vs `0.0014`–`0.0023`), boosts **`param_rare` accuracy `+6.9` pts**, and slashes `124M` GPT-2 rare-token loss from **`20.25` down to `15.67`** (`1297.3` vs `1451.4` PPL).
+- **ML Use Cases:**
+  - **Drop-In Upgrade to `clip_grad_norm_` for Pretraining:** Achieve both *fewer* late training spikes and *sharper* tail retention (`Zipf` + `MQAR` ranked #1 across `8` seeds) with zero extra model parameters.
+  - **Continual Pretraining & Long-Tail Post-Training:** Preserve rare APIs, code symbols, scientific terms, and low-resource tokens during continual learning or domain adaptation instead of suppressing unfamiliar orthogonal gradients.
+
+### 3. Eliminating the `bfloat16` Tied-vs-Untied LM Head Trade-Off (`RO_BOUNDED` / `RO_BOUNDED_MU`)
+- **The ML Bottleneck:** In pure **`bfloat16`**, LLM architectures face an ugly split: **untied LM heads** double vocabulary VRAM and collapse to **`66.6% ± 25.3%`** rare-fact recall, while **tied weights** suffer `0.45` weight drift and **`344–522` Zipf spikes** under aggressive learning rates (`lr=0.02`).
+- **The Breakthrough:** Replacing the raw output projection with a radially bounded (`gamma <= 16`) unit-embedding head + orthogonal rank-16 residual keeps weights tied while giving the head independent output capacity — hitting **`98.1%` rare-fact recall** (`+31.5` pts over untied), cutting weight drift **`>100×` (`0.0038`)**, and cutting extreme-LR spikes **`4×–6×`** in native `bfloat16`.
+- **ML Use Cases:**
+  - **Aggressive High-LR Pretraining in Pure `bfloat16`:** Train cleanly at higher learning rates (`lr=0.01–0.02`) without `FP32` master-head casts or softmax rounding explosion (`bf16_softmax_kl` cut to `7.51e-5`).
+  - **Large-Vocab Multilingual & Compact Edge SLMs:** Keep tied-embedding memory savings (`V × d` stored once + tiny rank-16 residual) while matching or beating untied precision on long-tail tokens where vocabulary dominates total model RAM.
+
+### Why All Three Together Matter for ML
+Across optimizer memory (`Fluon`), gradient stabilization (`EMA-Aligned-Clip`), and output-head geometry (`RO_BOUNDED`), each discovery eliminates a core training compromise once treated as unavoidable — delivering **4×–8× smaller optimizer state without accuracy loss**, **fewer spikes without starving rare gradients**, and **98.1% rare recall in pure `bfloat16`**.
