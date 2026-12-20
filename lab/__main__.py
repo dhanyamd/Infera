@@ -261,7 +261,7 @@ def build_snapshot(args: argparse.Namespace) -> Callable[[], reader.Knowledge]:
         return _api_snapshot
 
     # Default fallback: check if standard seeded graph exists
-    seeded = Path(__file__).resolve().parent / "_support" / "graph_structure.json"
+    seeded = Path(__file__).resolve().parent / "support" / "graph_structure.json"
     if seeded.is_file():
         def _default_file_snapshot() -> reader.Knowledge:
             return _with_budget(reader.read_file(seeded))

@@ -2126,8 +2126,8 @@ def read_file(path: Any, legend: Legend = LEGEND) -> Knowledge:
     if isinstance(data, dict):
         if "kinds" in data and "nodes" in data and "edges" in data:
             import uuid
-            from lab._support.graph_structure import load as load_structure
-            from lab._support.seed_graph import _bodies, islands, showcase
+            from lab.support.graph_structure import load as load_structure
+            from lab.support.seed_graph import _bodies, islands, showcase
             structure = load_structure(text)
             found = islands(structure)
             picked = showcase(structure, found)

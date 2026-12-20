@@ -43,7 +43,7 @@ if TYPE_CHECKING:
     from collections.abc import Sequence
 
     from trackinizer.types.inquiries import Inquiry
-    from lab._support.graph_structure import Link, Structure
+    from lab.support.graph_structure import Link, Structure
     from trackinizer.wire.wire_sessions import SessionEnd
 
 

@@ -40,7 +40,7 @@ from trackinizer.client.client import Client, server_url
 from trackinizer.trax.profile import load_profile
 from trackinizer.types.edges import EDGE_POLICIES, Edge
 from trackinizer.types.inquiries import KIND_TO_CLASS, Inquiry
-from lab._support.mirror_local import ReadOnlySource, source_token
+from lab.support.mirror_local import ReadOnlySource, source_token
 
 
 _CWD: Final[Path] = Path(__file__).resolve().parent

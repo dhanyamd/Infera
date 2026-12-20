@@ -5,7 +5,7 @@ can discover genuine cross-cluster mechanisms, unresolved contradictions, and
 testable inventions across 8 distinct ML sub-fields — with zero filler templates.
 
 Usage:
-  uv run python -m lab._support.seed_ml_science_graph --url http://127.0.0.1:8845
+  uv run python -m lab.support.seed_ml_science_graph --url http://127.0.0.1:8845
 """
 
 from __future__ import annotations

@@ -67,7 +67,7 @@ from pydantic import BaseModel, Field
 from trackinizer.runs.adapters.claude import ClaudeAdapter
 from trackinizer.runs.adapters.custom_types import Adapter
 from trackinizer.runs.adapters.gemini import GeminiAdapter
-from lab._support.sagent_adapter import SagentAdapter
+from lab.support.sagent_adapter import SagentAdapter
 
 
 _PACKAGE_DIR = Path(__file__).resolve().parent

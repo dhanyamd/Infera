@@ -942,7 +942,7 @@ async def test_show_one_neighbourhood(seeded: Store) -> None:
 
 
 def test_read_file_graph_structure() -> None:
-    path = Path(rd.__file__).resolve().parent / "_support" / "graph_structure.json"
+    path = Path(rd.__file__).resolve().parent / "support" / "graph_structure.json"
     if not path.exists():
         pytest.skip("graph_structure.json not found")
     know = rd.read_file(path)

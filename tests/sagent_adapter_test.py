@@ -12,7 +12,7 @@ import pytest
 
 from lab import __main__ as lab_main
 from lab import tools
-from lab._support.sagent_adapter import SagentAdapter, cwd_slug
+from lab.support.sagent_adapter import SagentAdapter, cwd_slug
 from trackinizer.sagent.journal.jsonl import record_line
 from trackinizer.sagent.journal.types import AssistantMessage, ToolCall, UserMessage
 

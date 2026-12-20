@@ -145,7 +145,8 @@ Infera/
 │   ├── pkg_atlas/              # 10-tool AST/MRO + SQLite FTS5 polyglot Context Engine MCP (`pkg-atlas`)
 │   ├── tui/                    # 12.5 Hz Ghostty/Textual + resvg-py Kitty Graphics UI (`infera-tui`)
 │   ├── skills/                 # Dynamically linked skills (`trax`, `priml`, `configgle`)
-│   └── _support/               # Adapters (`sagent_adapter.py`) & graph seeders (`seed_ml_science_graph.py`)
+│   ├── inventions/             # Discovered mechanisms, writeups, code & Modal GPU benchmark results
+│   └── support/                # Adapters (`sagent_adapter.py`) & graph seeders (`seed_ml_science_graph.py`)
 ├── trackinizer/                # Epistemic graph server, PostgreSQL store, `trax` CLI & session IR adapters
 ├── wesearch/                   # Primary literature (`s2`, `openalex`) & web search MCP/tooling
 ├── priml/                      # Composable PyTorch layers, optimizers (`Muon`, `NorMuon`), cost & stats
