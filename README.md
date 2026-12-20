@@ -10,11 +10,11 @@
 
 ---
 
-Standard coding and research agents fail on real scientific R&D for three practical reasons:
+Standard AI agents struggle on real research and engineering work for three simple, well-documented reasons:
 
-1. **Tunnel-Vision Retrieval & Phantom APIs:** Top-k vector search locks onto dense clusters, starving smaller research threads, missing long-range links across separate lines of work, and leaving agents to guess library signatures, kernel flags, and unverified paper claims.
-2. **Surrogate Pass Illusion & Baseline Drift:** Conventional loops treat green toy checks as experimental proof — skipping matched compute budgets, data-leak audits, real hardware sweeps, and decisive refutation controls.
-3. **Ephemeral Runs & Compounding Context Rot:** Passing raw transcripts across rounds floods the context window with dead code and stale assumptions, forcing later iterations to re-run disproved paths with no durable state.
+1. **Unstructured data and scattered context:** Real R&D lives across messy experiment logs, codebases, papers, and spreadsheets. Dumping raw text or vector snippets into a prompt breaks cause-and-effect chains, hides connections between separate lines of work, and causes agents to miss smaller findings.
+2. **API and paper hallucinations:** Models routinely guess library signatures, config flags, or paper results from stale training data — especially in fast-moving repos, custom toolchains, or unfamiliar domains — instead of checking primary sources and real code.
+3. **Weak verification and skipped checks:** Agents often declare success after a basic smoke test passes, without checking for data leaks, comparing fairly against baselines, or running tests that could disprove their own answer.
 
 Infera solves this with an end-to-end engineering pipeline: a typed epistemic knowledge graph (`trackinizer/`), zero-starvation 100%-DFS cluster comprehension (`corpus.py`, `explorer.py`), a persistent polyglot Context Engine and primary literature search (`pkg_atlas/`, `wesearch/`), isolated GPU/sandbox execution (`sandbox.py`, `modal_exec.py`, `sagent/`), independent code auditing (`critic.py`), and cross-round method updates.
 
