@@ -446,3 +446,23 @@ def test_runtime_cli_rejects_bulk_records_and_edges(tmp_path) -> None:
             [sys.executable, str(root / "graph.py"), subcmd],
             capture_output=True, text=True)
         assert res.returncode != 0
+
+
+def test_cluster_reading_uses_stratified_interleaving_across_sizes() -> None:
+    specs = [("compact1", 1), ("compact2", 2), ("med1", 3), ("med2", 4),
+             ("large1", 5), ("large2", 6)]
+    records, edges = [], []
+    for prefix, size in specs:
+        ids = [f"{prefix}-{i}" for i in range(size)]
+        records.extend({"id": node_id, "kind": "Alpha", "body": node_id}
+                       for node_id in ids)
+        edges.extend({"from_id": ids[i], "to_id": ids[i + 1], "edge_kind": "depends"}
+                     for i in range(size - 1))
+
+    reading = corpus.read_clusters(_runtime_graph(records, edges))
+    assert reading["complete"]
+    assert len(reading["clusters"]) == len(specs)
+    top_three_sizes = [view["size"] for view in reading["clusters"][:3]]
+    assert any(size >= 5 for size in top_three_sizes)
+    assert any(3 <= size <= 4 for size in top_three_sizes)
+    assert any(size <= 2 for size in top_three_sizes)

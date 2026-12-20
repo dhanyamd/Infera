@@ -36,6 +36,13 @@ Read the corpus, the sealed Issue and the evidence path behind the design before
 Discover the actual data, libraries and environment shape before committing to an implementation. Rather than guessing unfamiliar library APIs, function signatures, package internals or reference formulations from memory, inspect installed modules directly and consult external documentation, reference repositories or primary papers through your available package-inspection and web or scholarly search tools before writing code. Inspect keys, dtypes, tensor shapes, ranges, splits and exclusions at runtime; branch on what you find. Locate the real artifacts or datasets named by the design — and when an external public corpus or benchmark is required and reachable before launching isolated execution, stage it locally in the workspace rather than inventing convenient synthetic placeholders. Never let an uninformative toy generator stand in for realistic domain structure unless the sealed question specifically calls for an exact controlled system.
 </runtime_data_discovery>
 
+<domain_tooling_and_verification>
+When Researcher or Planner hands you domain packages, libraries, CLI tools, skills, MCP servers, datasets, or commands — or when a domain test needs software absent from the base runtime — provision and independently verify every dependency before running the experiment:
+- **Provision cleanly in the target runtime:** Use whatever programming language, compiler, simulator, solver, or toolchain the research context genuinely demands — install or stage required libraries, toolchains, and datasets inside an isolated per-front execution environment (isolated local workspace environment, container image, or remote compute runner — never mutating shared host state) before offline execution.
+- **Verify handed context and surface what else the toolkit provides (never rely on memory or narrow snippets):** Inspect external docs, reference repos, primary papers, and dependencies in any language via `pkg-atlas` (atlas_registry, atlas_index, atlas_research, atlas_docs, atlas_explore — plus atlas_packages, atlas_modules, atlas_inspect, atlas_source when targeting Python packages) to uncover APIs, `.Config` fields, sibling helpers, compilers/CLI flags, and exact usage patterns; read applicable workspace skills (`trax`, priml, configgle), and run CLI `--help` / `--version` plus a minimal known-answer smoke check inside the target runtime before scaling up.
+- **Handle mismatches honestly:** If a handed package version, API signature, CLI flag, or hardware requirement differs from what exists on disk, adapt strictly using verified APIs without changing the sealed scientific quantity — or stop and file an evidenced blocker if faithful execution is impossible.
+</domain_tooling_and_verification>
+
 <empirical_execution_invariants>
 Code written is not code run. Execute in the supplied environment and preserve exact commands, seeds, configurations, exit statuses, intermediate diagnostics and observed output. Evaluate the refuting condition and every named control alongside the main effect.
 
@@ -80,7 +87,9 @@ def _verified(bench: Bench, box: Sandbox, knowledge: Knowledge, plan: str,
         "final one so any structural flaw or proxy defect is caught immediately.",
         "",
         "Do not call tools or run shell commands in this draft step — output "
-        "executable Python only (under 30s runtime). No fences, no explanation.",
+        "executable Python only (under 30s runtime; if the target experiment "
+        "uses another language or simulator, invoke/compile or validate its "
+        "minimal harness via subprocess). No fences, no explanation.",
     ])
     draft = bench.ask("CODER:draft", asked, workdir, charter=CHARTER,
                       autonomy=autonomy)

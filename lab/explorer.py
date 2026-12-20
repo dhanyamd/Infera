@@ -27,19 +27,27 @@ class ClusterReading(BaseModel):
     cluster: str = Field(description="Cluster selector as given.")
     comprehension: str = Field(
         description="Your open-ended scientific comprehension of this cluster's "
-                    "complete DFS knowledge flow, its key claims and tensions, "
-                    "and every consequential cross-cluster connection, grounded "
-                    "in concrete handles (Kind#number).")
+                    "complete DFS knowledge flow (including unlinked internal "
+                    "tensions between sub-lineages inside the same cluster), its "
+                    "key claims and external-frontier gaps, and every consequential "
+                    "cross-cluster connection, grounded in concrete handles (Kind#number).")
 
 
 class BatchDigest(BaseModel):
     clusters: List[ClusterReading] = Field(default_factory=list)
+    shared_threads: List[str] = Field(
+        default_factory=list,
+        description="Unlinked knowledge flows — both internally across separate "
+                    "sub-lineages/branches within a cluster and across multiple "
+                    "clusters — capturing shared bottlenecks, recurring failure "
+                    "laws, hidden assumptions, or external-frontier gaps where no "
+                    "explicit edge connects them yet, citing exact handles (Kind#number).")
 
 
 CHARTER = """\
 You are reading one or more clusters of a knowledge graph in full DFS order so a Research Scientist can reason over the entire graph without missing anything.
 
-Read every node's content and every directed edge — both inside each cluster and crossing into outside clusters. When a cluster or chunk spans multiple distinct sub-families or nested lines of inquiry, preserve each distinct lineage and specialized thread explicitly rather than collapsing the entire chunk into its highest-degree hub. Surface non-obvious anomalies, under-explored lineages across every record kind present, and concrete cross-cluster bridges. Ground everything in concrete handles (`Kind#number` and `family:Kind#number` where shown). Do not audit database formatting or invent anything absent from the graph. Return ONLY JSON matching the requested schema.
+Read every node's content and every directed edge — both inside each cluster and crossing into outside clusters. Treat smaller, sparse, or unmeasured domain clusters with equal rigor to large, experiment-heavy hubs; whenever a cluster lacks prior experiments, measurements, or diagnostic verification yet carries real scientific or technical claims, flag its missing verification bridges (diagnostic, analytical, empirical, or experimental) explicitly rather than leaving it hanging. When a cluster or chunk spans multiple distinct sub-families or nested lines of inquiry, preserve each distinct lineage and specialized thread explicitly rather than collapsing the entire chunk into its highest-degree hub. Surface non-obvious anomalies, under-explored lineages across every record kind present, concrete cross-cluster bridges, external-literature open questions directly implied by the claims, AND in `shared_threads` explicitly surface unlinked structural parallels (both internally between separate branches inside one cluster and across distinct clusters where NO explicit edge connects them yet). Ground everything in concrete handles (`Kind#number` and `family:Kind#number` where shown). Do not audit database formatting or invent anything absent from the graph. Return ONLY JSON matching the requested schema.
 """
 
 
@@ -293,12 +301,18 @@ def cross_cluster_topology(data: dict[str, Any]) -> str:
             f"  {partition}:{a} ({titles.get(a, '')}) <-> "
             f"{partition}:{b} ({titles.get(b, '')}) :: {len(edges)} edge(s) [{kstr}]"
         )
+    lines.append(
+        "  Note: These are ONLY pre-existing explicit cross-edges — not the full "
+        "boundary of knowledge flow (unlinked clusters may still share hidden "
+        "bottlenecks, assumptions, or governing mechanisms)."
+    )
     return "\n".join(lines)
 
 
 def _render_digest_text(partition: str, total_records: int, total_edges: int,
                         cluster_count: int, readings: Sequence[ClusterReading],
-                        topology: str, notes: Sequence[str] = ()) -> str:
+                        topology: str, notes: Sequence[str] = (),
+                        shared_threads: Sequence[str] = ()) -> str:
     lines = [
         f"COMPLETE MULTI-CLUSTER KNOWLEDGE FLOW MAP "
         f"({cluster_count} {partition}s covering {total_records:,} records & {total_edges:,} edges — 100% traversed)",
@@ -307,6 +321,11 @@ def _render_digest_text(partition: str, total_records: int, total_edges: int,
     for r in readings:
         lines.append(f"### {r.cluster}")
         lines.append(r.comprehension.strip())
+        lines.append("")
+    if shared_threads:
+        lines.append("UNLINKED KNOWLEDGE FLOWS (INTERNAL & MULTI-CLUSTER):")
+        for t in shared_threads:
+            lines.append(f"  - {t.strip()}")
         lines.append("")
     if notes:
         lines.append("READER NOTES:")
@@ -406,12 +425,13 @@ def comprehend(bench: Bench, knowledge: Any, workdir: str,
     root = Path(workdir).resolve() / "turns" / "cluster-readers"
     root.mkdir(parents=True, exist_ok=True)
 
-    def _run_batch(batch: Dict[str, Any]) -> Tuple[int, List[ClusterReading], Session, str]:
+    def _run_batch(batch: Dict[str, Any]) -> Tuple[int, List[ClusterReading], List[str], Session, str]:
         room = tempfile.mkdtemp(prefix=f"batch-{batch['index']:02d}-", dir=root)
         prompt = (
             f"Read every record and edge in {', '.join(batch['clusters'])} below "
             f"({batch['record_count']} records) and report your scientific comprehension "
-            f"of its DFS knowledge flow and cross-cluster connections.\n\n"
+            f"of its DFS knowledge flow, explicit bridges, external gaps, and "
+            f"unlinked patterns within and across clusters (`shared_threads`).\n\n"
             f"{batch['text']}"
         )
         session = bench.ask(
@@ -424,22 +444,22 @@ def comprehend(bench: Bench, knowledge: Any, workdir: str,
             tools="" if bench.cli == "claude" else None,
         )
         if getattr(session, "exhausted", ""):
-            return batch["index"], [], session, session.exhausted
+            return batch["index"], [], [], session, session.exhausted
         if session.structured:
             try:
                 digest = BatchDigest.model_validate(session.structured)
                 if digest.clusters:
-                    return batch["index"], list(digest.clusters), session, ""
+                    return batch["index"], list(digest.clusters), list(digest.shared_threads), session, ""
             except Exception:
                 pass
             try:
                 single = ClusterReading.model_validate(session.structured)
-                return batch["index"], [single], session, ""
+                return batch["index"], [single], [], session, ""
             except Exception:
                 pass
-        return batch["index"], _fallback_reading(batch), session, ""
+        return batch["index"], _fallback_reading(batch), [], session, ""
 
-    results: List[Tuple[int, List[ClusterReading], Session, str]] = []
+    results: List[Tuple[int, List[ClusterReading], List[str], Session, str]] = []
     max_workers = (
         1 if getattr(bench, "sequential", False)
         else (min(2, len(batches)) if getattr(bench, "cli", "") == "gemini" else len(batches))
@@ -451,16 +471,18 @@ def comprehend(bench: Bench, knowledge: Any, workdir: str,
             results = list(pool.map(_run_batch, batches))
 
     results.sort(key=lambda r: r[0])
-    total_cost = sum(float(getattr(r[2], "cost_usd", 0.0) or 0.0) for r in results)
-    sessions = [r[2] for r in results]
-    exhausted = next((r[3] for r in results if r[3]), "")
+    total_cost = sum(float(getattr(r[3], "cost_usd", 0.0) or 0.0) for r in results)
+    sessions = [r[3] for r in results]
+    exhausted = next((r[4] for r in results if r[4]), "")
     if exhausted:
         return "", total_cost, exhausted, sessions
 
     all_readings: List[ClusterReading] = []
+    all_shared: List[str] = []
     notes: List[str] = []
-    for idx, readings, sess, _ in results:
+    for idx, readings, shared, sess, _ in results:
         all_readings.extend(readings)
+        all_shared.extend(s for s in shared if str(s).strip())
         if sess.failed or not sess.structured:
             notes.append(f"Batch {idx} fell back to structural pointer ({sess.stopped or 'no structured output'}).")
 
@@ -472,6 +494,7 @@ def comprehend(bench: Bench, knowledge: Any, workdir: str,
         readings=all_readings,
         topology=topology,
         notes=notes,
+        shared_threads=all_shared,
     )
 
     if cache_path is not None and not notes:

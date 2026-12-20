@@ -8,6 +8,7 @@ every declaration natively while maintaining strict Pydantic validation.
 
 from __future__ import annotations
 
+import argparse
 import threading
 
 from mcp.server.mcpserver import MCPServer
@@ -16,9 +17,14 @@ from pydantic import Field
 from lab.pkg_atlas.indexer import get_atlas
 from lab.pkg_atlas.models import (
     AtlasBaseModel,
+    DocsSearchResult,
+    ExploreResult,
+    IndexSourcesResult,
     InspectResult,
     ModulesResult,
     PackagesResult,
+    RegistrySearchResult,
+    ResearchResult,
     SearchResult,
     SourceResult,
 )
@@ -29,6 +35,36 @@ mcp = MCPServer("pkg-atlas")
 
 class _PackagesArgs(AtlasBaseModel):
     extra_packages: str = Field(default="")
+
+
+class _IndexArgs(AtlasBaseModel):
+    sources: str = Field(min_length=1)
+    label: str = Field(default="")
+    max_pages: int = Field(default=10, ge=1, le=50)
+
+
+class _DocsArgs(AtlasBaseModel):
+    query: str = Field(min_length=1)
+    source: str = Field(default="")
+    mode: str = Field(default="bm25")
+    limit: int = Field(default=10, ge=1, le=50)
+
+
+class _ExploreArgs(AtlasBaseModel):
+    target: str = Field(default="")
+    depth: int = Field(default=2, ge=1, le=5)
+
+
+class _RegistryArgs(AtlasBaseModel):
+    query: str = Field(min_length=1)
+    ecosystem: str = Field(default="all")
+    limit: int = Field(default=10, ge=1, le=25)
+
+
+class _ResearchArgs(AtlasBaseModel):
+    question: str = Field(min_length=1)
+    sources: str = Field(default="")
+    limit: int = Field(default=8, ge=1, le=25)
 
 
 class _ModulesArgs(AtlasBaseModel):
@@ -192,12 +228,110 @@ def _format_source(res: SourceResult) -> str:
     )
 
 
+def _format_index(res: IndexSourcesResult) -> str:
+    lines = ["# Indexed Sources (Local, PyPI, GitHub, arXiv/PDF, Web)"]
+    for item in res.indexed:
+        pkgs = f" python_packages=[{', '.join(item.python_packages)}]" if item.python_packages else ""
+        lines.append(
+            f"- **`{item.source}`** ({item.kind}): {item.file_count} files, "
+            f"{item.chunk_count} searchable chunks{pkgs}"
+        )
+        lines.append(f"  root: `{item.root_path}`")
+    if res.errors:
+        lines.append("\nErrors:")
+        for k, v in res.errors.items():
+            lines.append(f"- `{k}`: {v}")
+    lines.append("\nSearch chunks via `atlas_docs`, browse tree via `atlas_explore`, or read lines via `atlas_source`.")
+    return "\n".join(lines)
+
+
+def _format_docs(res: DocsSearchResult) -> str:
+    lines = [
+        f"# Docs/Repo Search `{res.query}` (mode={res.mode}, source={res.source_filter or '*'}) "
+        f"— {res.total_matches} match(es)"
+    ]
+    for hit in res.hits:
+        lines.append(
+            f"- **`[{hit.source}]` `{hit.rel_path}:L{hit.start_line}-{hit.end_line}`** "
+            f"(score={hit.score}, section=`{hit.title}`)\n  ```\n{hit.snippet}\n  ```"
+        )
+    if not res.hits:
+        lines.append("No matching chunks found. Call `atlas_index` to ingest external repos, PyPI packages, PDFs, or arXiv papers.")
+    return "\n".join(lines)
+
+
+def _format_explore(res: ExploreResult) -> str:
+    if res.note and not res.root_path:
+        return f"# Explore `{res.target}`\n{res.note}"
+    lines = [f"# Explore `{res.target}` (`{res.root_path}`, {res.total_files} files)"]
+    if res.cli_scripts:
+        lines.append("\n## CLI Entrypoints (`pyproject.toml`)")
+        for k, v in res.cli_scripts.items():
+            lines.append(f"- `{k}` -> `{v}`")
+    if res.doc_files:
+        lines.append(f"\n## Documentation Files ({len(res.doc_files)})")
+        lines.append(", ".join(f"`{d}`" for d in res.doc_files[:25]))
+    if res.non_py_symbols:
+        lines.append(f"\n## Multi-Language Symbols ({len(res.non_py_symbols)})")
+        lines.append("\n".join(f"- `{s}`" for s in res.non_py_symbols[:30]))
+    if res.tree:
+        lines.append("\n## Directory Tree\n```text\n" + "\n".join(res.tree) + "\n```")
+    return "\n".join(lines)
+
+
+def _format_registry(res: RegistrySearchResult) -> str:
+    lines = [
+        f"# Registry Discovery `{res.query}` (ecosystem={res.ecosystem}) — {len(res.hits)} candidate(s)"
+    ]
+    for hit in res.hits:
+        ver = f" v{hit.version}" if hit.version else ""
+        desc = f" — {hit.description}" if hit.description else ""
+        lines.append(
+            f"- **[{hit.ecosystem}] `{hit.name}`{ver}** -> index via `{hit.index_spec}`"
+            f"{desc}\n  {hit.url}"
+        )
+    if res.errors:
+        lines.append("\nErrors:")
+        for k, v in res.errors.items():
+            lines.append(f"- `{k}`: {v}")
+    if not res.hits:
+        lines.append("No matching packages found.")
+    return "\n".join(lines)
+
+
+def _format_research(res: ResearchResult) -> str:
+    lines = [f"# Cross-Source Research: {res.question}"]
+    if res.ingested:
+        lines.append("\n## Newly Indexed Sources")
+        for item in res.ingested:
+            lines.append(f"- **`{item.source}`** ({item.kind}): {item.file_count} files, {item.chunk_count} chunks")
+    if res.symbol_hits:
+        lines.append(f"\n## Python AST / Runtime Symbols ({len(res.symbol_hits)})")
+        for hit in res.symbol_hits:
+            lines.append(f"- `{hit.module}.{hit.qualname}` [{hit.kind}] ({hit.package}): {hit.summary or hit.match_reason}")
+    if res.doc_hits:
+        lines.append(f"\n## Docs, Multi-Lang Code & Literature Hits ({len(res.doc_hits)})")
+        for hit in res.doc_hits:
+            lines.append(
+                f"- **`[{hit.source}]` `{hit.rel_path}:L{hit.start_line}-{hit.end_line}`** "
+                f"(score={hit.score}, section=`{hit.title}`)\n  ```\n{hit.snippet}\n  ```"
+            )
+    if res.errors:
+        lines.append("\n## Ingestion Errors")
+        for k, v in res.errors.items():
+            lines.append(f"- `{k}`: {v}")
+    if not res.symbol_hits and not res.doc_hits:
+        lines.append("\nNo matches yet — pass external `sources` or run `atlas_registry` to discover packages.")
+    return "\n".join(lines)
+
+
 @mcp.tool()
 def atlas_packages(extra_packages: str = "") -> str:
-    """List dynamically indexed packages (defaults: priml, configgle) and symbol counts.
+    """List dynamically indexed packages (auto-discovered, PKG_ATLAS_PACKAGES, & workspace).
 
-    Pass comma-separated package names in ``extra_packages`` (e.g. ``"sagent,torch"``)
-    to dynamically index and search any other installed Python package with zero hardcoding.
+    Pass comma-separated package names in ``extra_packages`` (e.g. ``"scipy,rdkit,torch"``)
+    to dynamically index and search any Python package across the active runtime,
+    ``PYTHONPATH``, and workspace sources with zero hardcoding.
     """
     args = _PackagesArgs(extra_packages=extra_packages)
     res = get_atlas().packages(extra_packages=args.extra_packages)
@@ -269,8 +403,9 @@ def atlas_inspect(
 ) -> str:
     """Inspect any module, class, function, or .Config to get full signatures, fields, & docs.
 
-    Accepts dotted targets (e.g. ``priml.model.MoE``, ``priml.optimizers.composite``,
-    ``priml.loss.token.CrossEntropyTokens``) or short names (``CompositeOptimizer``, ``Fig``).
+    Accepts dotted targets across any package in the active runtime, ``PYTHONPATH``,
+    or local workspace (e.g. ``torch.optim.AdamW``, ``priml.model.MoE``,
+    ``sagent.agent.Agent``) or short names (``CompositeOptimizer``, ``Fig``).
     Set ``response_format="json"`` for raw Pydantic JSON output.
     """
     args = _InspectArgs(
@@ -295,7 +430,7 @@ def atlas_source(
     start_line: int = 1,
     line_count: int = 120,
 ) -> str:
-    """Read numbered Python source lines for any module, baseline experiment, class, or function."""
+    """Read numbered lines for any module, class, function, README, doc, PDF markdown, or repo file."""
     args = _SourceArgs(
         target=target,
         start_line=start_line,
@@ -309,8 +444,89 @@ def atlas_source(
     return _format_source(res)
 
 
-def main() -> None:
-    """Run the ``pkg-atlas`` MCP server over stdio."""
+@mcp.tool()
+def atlas_index(sources: str, label: str = "", max_pages: int = 10) -> str:
+    """Concurrently ingest & index PyPI, npm, crates.io, GitHub repos, arXiv PDFs, PDFs, web docs, or local paths.
+
+    Pass comma-separated specs in ``sources``: e.g. ``"pypi:rdkit, npm:zod, crates:burn, github:owner/repo, arxiv:2410.21265, https://docs..., ./local_dir"``.
+    Web URLs automatically follow sitemap.xml and same-prefix documentation links up to ``max_pages``.
+    Zero code is executed when unpacking packages; discovered Python packages are searchable via ``atlas_inspect``.
+    """
+    args = _IndexArgs(sources=sources, label=label, max_pages=max_pages)
+    res = get_atlas().index_sources(args.sources, label=args.label, max_pages=args.max_pages)
+    return _format_index(res)
+
+
+@mcp.tool()
+def atlas_docs(
+    query: str,
+    source: str = "",
+    mode: str = "bm25",
+    limit: int = 10,
+) -> str:
+    """Search READMEs, markdown docs, PDF/arXiv text, configs, and source chunks via BM25 or regex grep.
+
+    Use ``mode="bm25"`` (default) for ranked natural-language/API search or ``mode="grep"`` for exact regex matching.
+    Filter by ``source`` substring (e.g. ``"arxiv:2410"``, ``"pypi:rdkit"``, or ``"priml"``).
+    """
+    args = _DocsArgs(query=query, source=source, mode=mode, limit=limit)
+    mode_norm = "grep" if args.mode.strip().lower() == "grep" else "bm25"
+    res = get_atlas().search_docs(
+        query=args.query,
+        source=args.source,
+        mode=mode_norm,
+        limit=args.limit,
+    )
+    return _format_docs(res)
+
+
+@mcp.tool()
+def atlas_explore(target: str = "", depth: int = 2) -> str:
+    """Browse directory tree, README/doc files, Python & multi-language symbols, and CLI entrypoints."""
+    args = _ExploreArgs(target=target, depth=depth)
+    res = get_atlas().explore(target=args.target, depth=args.depth)
+    return _format_explore(res)
+
+
+@mcp.tool()
+def atlas_registry(query: str, ecosystem: str = "all", limit: int = 10) -> str:
+    """Discover open-source packages/repos across PyPI, npm, crates.io, Go, and GitHub without local install.
+
+    Pass ``ecosystem="all"`` or filter to ``"pypi"``, ``"npm"``, ``"crates"``, ``"go"``, or ``"github"``.
+    Returns exact ``index_spec`` identifiers ready to pass to ``atlas_index``.
+    """
+    args = _RegistryArgs(query=query, ecosystem=ecosystem, limit=limit)
+    res = get_atlas().search_registry(query=args.query, ecosystem=args.ecosystem, limit=args.limit)
+    return _format_registry(res)
+
+
+@mcp.tool()
+def atlas_research(question: str, sources: str = "", limit: int = 8) -> str:
+    """Synthesize cross-source context across Python AST/MRO symbols, SQLite FTS5 docs, code, CSVs, and PDFs.
+
+    Optionally pass comma-separated ``sources`` to ingest right before querying.
+    """
+    args = _ResearchArgs(question=question, sources=sources, limit=limit)
+    res = get_atlas().research(question=args.question, sources=args.sources, limit=args.limit)
+    return _format_research(res)
+
+
+def main(argv: list[str] | None = None) -> None:
+    """Run the ``pkg-atlas`` MCP server (local ``stdio`` or hosted ``streamable-http``)."""
+    parser = argparse.ArgumentParser(prog="pkg-atlas")
+    parser.add_argument(
+        "--transport",
+        choices=("stdio", "streamable-http", "sse"),
+        default="stdio",
+        help="MCP transport protocol (default: stdio)",
+    )
+    parser.add_argument("--host", default="127.0.0.1", help="Bind host for HTTP transports")
+    parser.add_argument("--port", type=int, default=8000, help="Bind port for HTTP transports")
+    args = parser.parse_args(argv)
+
     # Pre-warm the index asynchronously so MCP initialize responds immediately.
     threading.Thread(target=get_atlas().packages, daemon=True, name="atlas-prewarm").start()
-    mcp.run(transport="stdio")
+    if args.transport == "stdio":
+        mcp.run(transport="stdio")
+    else:
+        mcp.run(transport=args.transport, host=args.host, port=args.port)

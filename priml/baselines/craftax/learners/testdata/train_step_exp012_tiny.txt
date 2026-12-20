@@ -1,0 +1,22 @@
+update policy_loss 0x3ced38c8 0.02895773947238922
+update value_loss 0x3e3b7b9a 0.18308869004249573
+update entropy 0x407002c6 3.750169277191162
+update total_loss 0x3da9fc1c 0.08300039172172546
+update old_approx_kl 0x3befa700 0.0073136091232299805
+update approx_kl 0x3b1e6480 0.0024168789386749268
+update clipfrac 0x00000000 0.0
+update importance 0x3f7ebf16 0.9951032400131226
+weight proj_in.weight torch.float32 (8, 8268) cad8009326ebbc464c1fe4d6538a122d9a273f5784568ebd122206159bb07840
+weight proj_in.bias torch.float32 (8,) fc8926e7d85406f8e15f4625cf823779f5ab6adcd6532e0bc3a5d7a69d493922
+weight cell.weight_ih torch.float32 (24, 8) 4b88cdafd90b757ae85298e340ec463aa88835384592b31f91d2de5fe9a770a2
+weight cell.weight_hh torch.float32 (24, 8) da77f50cefbc979e3a8ed73903183225f256212f2a600871a06af98a8f4f86a8
+weight cell.bias_ih torch.float32 (24,) c80901b452693b59ef4a9e65effa78f034746fd606b9a16d8fe909585ba86b0d
+weight cell.bias_hh torch.float32 (24,) 77a9e3fe8412ba85ee0924949b555f535cac9143103b5a004da7281b092e91a5
+weight actor.0.weight torch.float32 (8, 8) 5ee40ab03cb0a2c36b13f635f13ae8c4694672e5fd99a2d6befb2752926cd721
+weight actor.0.bias torch.float32 (8,) 6d718a10ac2fb2bb3355f55d359d22aae22fad0e35079089a0668e57b019c3f8
+weight actor.1.weight torch.float32 (43, 8) 414da1f6be39f8da5ae3f64c16984469d88fa9e49b76ccfffc83102f3e4ed590
+weight actor.1.bias torch.float32 (43,) 4d87fb780a7895c741a71e5f226be3b155eee0a501b0ab2b7910c46850bbb289
+weight critic.0.weight torch.float32 (8, 8) eaf9107d736fefa85a84949debdd07545c4865a42b86b17bb039e7b5d7a5ed0b
+weight critic.0.bias torch.float32 (8,) 405c14df051d1e0e9a79e8d246383dbf3c1cc03404732a0450a72130af9102a4
+weight critic.1.weight torch.float32 (1, 8) 862cf89ccacc38d1b1977a66714e6a5893ec505541a3cd0feb976357e66a88b8
+weight critic.1.bias torch.float32 (1,) 3a49d921b70371f30c383dcc6c8f8b0f0f9206c33ef246a0a3589c6ae7bfc698

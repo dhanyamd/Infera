@@ -862,7 +862,15 @@ class Knowledge(BaseModel):
             return ""
         reading = self.runtime_graph_reading()
         coverage = reading["coverage"]
-        views = reading["clusters"] + reading["islands"]
+        views = sorted(
+            reading["clusters"] + reading["islands"],
+            key=lambda v: (
+                -int(v.get("size", 0)),
+                -int(v.get("boundary_edges", 0)),
+                -int(v.get("edges", 0)),
+                str(v.get("key", "")),
+            ),
+        )
         command = ""
         if self.corpus_path:
             tool = self._tool_command()
@@ -923,8 +931,16 @@ class Knowledge(BaseModel):
             selector = f"{view['partition']}:{view['key']}"
             block = []
             for record in view.get("preview_records", ()):
+                ordered_rec = {}
+                for k in ("id", "kind", "title", "status", "confidence",
+                          "body", "description"):
+                    if k in record:
+                        ordered_rec[k] = record[k]
+                for k in sorted(record):
+                    if k not in ordered_rec:
+                        ordered_rec[k] = record[k]
                 block.append("    record " + json.dumps(
-                    record, sort_keys=True, default=str))
+                    ordered_rec, default=str))
             for edge in view.get("preview_edges", ()):
                 block.append("    edge   " + json.dumps(
                     edge, sort_keys=True, default=str))

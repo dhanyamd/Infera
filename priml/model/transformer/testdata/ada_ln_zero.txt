@@ -1,0 +1,16 @@
+AdaLNZero.Config(
+        channels_in=4,
+        cond_dim=2,
+        proj=Linear.Config(
+            channels_in=2,
+            channels_out=24,
+            bias=True,
+            depth_index=(),
+            device=None,
+            dtype=None,
+            init_weight=torch.nn.init.zeros_,
+            init_bias=torch.nn.init.zeros_,
+            linear_fn=<built-in function linear>,
+            shard=None
+        )
+    )

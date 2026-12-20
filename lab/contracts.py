@@ -388,6 +388,52 @@ class Finding(BaseModel):
         return self
 
 
+class Panel(BaseModel):
+    """One block of prose for the operator's live results panel."""
+
+    label: str = Field(
+        description="Short heading naming what this is, e.g. 'root cause' or 'falsification plan'.")
+    body: str = Field(
+        description="2-4 sentences of plain prose. No markdown, no bullet lists.")
+
+
+class Display(BaseModel):
+    """What to show the operator when a table of numbers would say nothing.
+
+    The live results panel defaults to inferring its own shape from whatever
+    telemetry arrived: several candidates on one metric rank into a table, a
+    single quantity over steps draws a trajectory, a value swept over two axes
+    draws a grid. Those are all readable off the data and none of them need an
+    agent's opinion.
+
+    What the data cannot reveal is a turn whose result is an argument rather
+    than a measurement — a root cause, a refutation, a plan, an open question.
+    Writing `panels` is how a turn says so: the panel shows your prose for as
+    long as it is the most informative thing available. Write them only when
+    that is true. A turn that produced numbers should let the numbers show.
+
+    Deliberately not a choice of view. An agent offered a menu of layouts picks
+    the nearest one; an agent asked to write what it found either has something
+    to say or does not.
+    """
+
+    panels: Tuple[Panel, ...] = Field(
+        description="Prose blocks, most important first. At least one.")
+    why: str = Field(
+        description="One clause on why numbers would not carry this result.")
+
+    @model_validator(mode="after")
+    def _has_something_to_say(self) -> "Display":
+        if not self.panels:
+            raise ValueError(
+                "a display with no panels would blank the results pane; omit "
+                "the field entirely to leave the panel on the data")
+        if not self.why.strip():
+            raise ValueError(
+                "displacing the metrics without saying why is a guess")
+        return self
+
+
 class Report(BaseModel):
     """What one agent hands on when its turn ends.
 
@@ -423,6 +469,11 @@ class Report(BaseModel):
         default=(), description="The Scientist's ordered research fronts; position is rank.")
     blockers: Tuple[Blocker, ...] = Field(
         default=(), description="Observed obstacles, each tied to a front and graph evidence.")
+    display: Optional[Display] = Field(
+        default=None,
+        description=("Prose for the operator's live results panel, when this "
+                     "turn's result is an argument rather than a measurement. "
+                     "Omit it and the panel shows the data."))
 
     @field_validator("thought")
     @classmethod

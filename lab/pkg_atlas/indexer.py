@@ -12,9 +12,11 @@ import ast
 import contextlib
 import dataclasses
 import importlib
+import importlib.machinery
 import importlib.metadata
 import inspect
 import io
+import os
 import threading
 import time
 from pathlib import Path
@@ -22,6 +24,9 @@ from typing import Any
 
 from lab.pkg_atlas.models import (
     ConfigFieldSpec,
+    DocsSearchResult,
+    ExploreResult,
+    IndexSourcesResult,
     InspectResult,
     MethodSpec,
     ModuleSpec,
@@ -30,15 +35,43 @@ from lab.pkg_atlas.models import (
     PackageIndex,
     PackageOverview,
     PackagesResult,
+    RegistrySearchResult,
+    ResearchResult,
     SearchHit,
     SearchResult,
     SourceResult,
     SymbolKind,
     SymbolSpec,
 )
+from lab.pkg_atlas.sources import SourceLibrary
 
 
-_DEFAULT_PACKAGES: tuple[str, ...] = ("priml", "configgle")
+_DEFAULT_PACKAGES: tuple[str, ...] = ("priml", "configgle", "trackinizer", "wesearch", "sagent")
+
+
+def _discover_default_packages() -> tuple[str, ...]:
+    """Resolve initial packages from PKG_ATLAS_PACKAGES, cwd packages, and installed defaults."""
+    env_raw = os.environ.get("PKG_ATLAS_PACKAGES", "").strip()
+    if env_raw:
+        return tuple(p.strip() for p in env_raw.split(",") if p.strip())
+    found: list[str] = []
+    cwd = Path.cwd()
+    for pkg in _DEFAULT_PACKAGES:
+        try:
+            _resolve_package_root(pkg)
+            found.append(pkg)
+        except ImportError:
+            pass
+    if not found and cwd.is_dir():
+        for child in sorted(cwd.iterdir()):
+            if (
+                child.is_dir()
+                and (child / "__init__.py").is_file()
+                and not child.name.startswith((".", "_"))
+                and child.name not in ("tests", "test")
+            ):
+                found.append(child.name)
+    return tuple(found) if found else _DEFAULT_PACKAGES
 _MAKEABLE_BASES: frozenset[str] = frozenset({"Fig", "Makes", "Makes2", "PartialConfig", "InlineConfig"})
 
 
@@ -354,10 +387,49 @@ def _package_version(package_name: str) -> str:
             return ""
 
 
-def _resolve_package_root(package_name: str) -> Path:
+def _extra_discovery_paths() -> list[str]:
+    """Return additional search paths from cwd, src/, PYTHONPATH, or active envs."""
+    roots: list[str] = []
+    seen: set[str] = set()
+
+    def _add(p: Path) -> None:
+        s = str(p)
+        if p.is_dir() and s not in seen:
+            seen.add(s)
+            roots.append(s)
+
+    cwd = Path.cwd()
+    _add(cwd)
+    _add(cwd / "src")
+    for raw in os.environ.get("PYTHONPATH", "").split(os.pathsep):
+        if raw.strip():
+            _add(Path(raw.strip()))
+    for env_var in ("VIRTUAL_ENV", "CONDA_PREFIX"):
+        env_val = os.environ.get(env_var, "").strip()
+        if env_val:
+            lib_dir = Path(env_val) / "lib"
+            if lib_dir.is_dir():
+                for sp in sorted(lib_dir.glob("python*/site-packages")):
+                    _add(sp)
+    for name in (".venv", "venv"):
+        lib_dir = cwd / name / "lib"
+        if lib_dir.is_dir():
+            for sp in sorted(lib_dir.glob("python*/site-packages")):
+                _add(sp)
+    return roots
+
+
+def _resolve_package_root(package_name: str, extra_roots: list[str] | tuple[str, ...] = ()) -> Path:
     spec = importlib.util.find_spec(package_name)
     if spec is None or spec.origin is None:
-        raise ImportError(f"Package {package_name!r} is not importable in {importlib.__name__}.")
+        extra_paths = list(extra_roots) + _extra_discovery_paths()
+        if extra_paths:
+            spec = importlib.machinery.PathFinder.find_spec(package_name, extra_paths)
+    if spec is None or spec.origin is None:
+        raise ImportError(
+            f"Package {package_name!r} is not importable in the active Python runtime "
+            f"or workspace search paths."
+        )
     origin = Path(spec.origin).resolve()
     if origin.name == "__init__.py":
         return origin.parent
@@ -367,20 +439,30 @@ def _resolve_package_root(package_name: str) -> Path:
 class PackageAtlas:
     """Thread-safe, mtime-cached dynamic indexer & query engine for installed packages."""
 
-    def __init__(self, default_packages: tuple[str, ...] = _DEFAULT_PACKAGES) -> None:
-        self._default_packages = default_packages
+    def __init__(
+        self,
+        default_packages: tuple[str, ...] | None = None,
+        *,
+        cache_root: Path | None = None,
+        store_path: Path | None = None,
+    ) -> None:
+        self._default_packages = (
+            _discover_default_packages() if default_packages is None else default_packages
+        )
         self._cache: dict[str, PackageIndex] = {}
         self._field_docs: dict[str, dict[str, str]] = {}
         self._enriched_symbols: set[str] = set()
+        self._extra_roots: list[str] = []
+        self.sources = SourceLibrary(cache_root=cache_root, store_path=store_path)
         self._lock = threading.RLock()
 
     def _disk_cache_path(self, package_name: str, max_mtime: int) -> Path:
-        base = Path.home() / ".cache" / "priml-atlas"
+        base = Path.home() / ".cache" / "pkg-atlas"
         safe_pkg = package_name.replace("/", "_").replace(".", "_")
         return base / f"{safe_pkg}-{max_mtime}.json"
 
     def ensure_indexed(self, package_name: str, *, include_tests: bool = False) -> PackageIndex:
-        root = _resolve_package_root(package_name)
+        root = _resolve_package_root(package_name, self._extra_roots)
         if root.is_file():
             py_files = [root]
         else:
@@ -912,10 +994,15 @@ class PackageAtlas:
             if start_line <= 1 and res.symbol.lineno > 0:
                 default_start = res.symbol.lineno
         else:
-            cand_msg = ""
-            if res.candidates:
-                cand_msg = " Closest: " + ", ".join(f"{c.module}.{c.qualname}" for c in res.candidates[:5])
-            return SourceResult(target=target, note=(res.note or "Target not found.") + cand_msg)
+            file_hit = self.sources.resolve_file_target(target)
+            if file_hit is not None:
+                file_path = str(file_hit)
+                resolved_target = file_hit.name
+            else:
+                cand_msg = ""
+                if res.candidates:
+                    cand_msg = " Closest: " + ", ".join(f"{c.module}.{c.qualname}" for c in res.candidates[:5])
+                return SourceResult(target=target, note=(res.note or "Target not found.") + cand_msg)
 
         p = Path(file_path)
         all_lines = p.read_text(encoding="utf-8", errors="replace").splitlines()
@@ -936,6 +1023,98 @@ class PackageAtlas:
             has_more=end_idx < total,
             source=numbered,
         )
+
+    def index_sources(
+        self,
+        sources: str,
+        *,
+        label: str = "",
+        max_pages: int = 10,
+    ) -> IndexSourcesResult:
+        """Concurrently ingest PyPI, npm, crates, GitHub, arXiv, PDF, web docs, or local repos."""
+        specs = [s.strip() for s in sources.split(",") if s.strip()]
+        res = self.sources.ingest_many(specs, label=label, max_pages=max_pages)
+        with self._lock:
+            for item in res.indexed:
+                root = Path(item.root_path)
+                for p in (root, root / "src"):
+                    ps = str(p)
+                    if p.is_dir() and ps not in self._extra_roots:
+                        self._extra_roots.append(ps)
+        for item in res.indexed:
+            for pkg in item.python_packages:
+                try:
+                    self.ensure_indexed(pkg)
+                except BaseException:
+                    pass
+        return res
+
+    def _ensure_default_doc_sources(self) -> None:
+        if self.sources._store.list_sources():
+            self.sources.sync_local_sources()
+            return
+        cwd = Path.cwd().resolve()
+        if any((cwd / name).exists() for name in ("README.md", "README.rst", "pyproject.toml", "docs")):
+            self.sources.register_local_tree(cwd.name or "workspace", cwd)
+        indexes, _ = self._active_packages()
+        for idx in indexes:
+            root = Path(idx.overview.root_path)
+            if root.is_dir():
+                self.sources.register_local_tree(idx.overview.package, root)
+
+    def search_docs(
+        self,
+        *,
+        query: str,
+        source: str = "",
+        mode: str = "bm25",
+        limit: int = 10,
+    ) -> DocsSearchResult:
+        self._ensure_default_doc_sources()
+        return self.sources.search_docs(query=query, source=source, mode=mode, limit=limit)
+
+    def search_registry(
+        self,
+        *,
+        query: str,
+        ecosystem: str = "all",
+        limit: int = 10,
+    ) -> RegistrySearchResult:
+        """Search public package registries & GitHub without running remote code."""
+        return self.sources.search_registry(query=query, ecosystem=ecosystem, limit=limit)
+
+    def research(
+        self,
+        *,
+        question: str,
+        sources: str = "",
+        limit: int = 8,
+    ) -> ResearchResult:
+        """Synthesize AST/MRO Python symbol hits with FTS5 docs/code/PDF evidence."""
+        ingested = []
+        errors: dict[str, str] = {}
+        if sources.strip():
+            idx_res = self.index_sources(sources)
+            ingested = idx_res.indexed
+            errors = idx_res.errors
+        sym_res = self.search(query=question, include_baselines=True, limit=limit)
+        doc_res = self.search_docs(query=question, mode="bm25", limit=limit)
+        return ResearchResult(
+            question=question,
+            ingested=ingested,
+            symbol_hits=sym_res.hits,
+            doc_hits=doc_res.hits,
+            errors=errors,
+        )
+
+    def explore(self, *, target: str = "", depth: int = 2) -> ExploreResult:
+        if target.strip():
+            # Allow exploring an indexed Python package by name directly
+            with self._lock:
+                idx = self._cache.get(target.strip())
+            if idx is not None and Path(idx.overview.root_path).exists():
+                return self.sources.explore(target=idx.overview.root_path, depth=depth)
+        return self.sources.explore(target=target, depth=depth)
 
 
 def _score_text(

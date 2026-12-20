@@ -1,0 +1,13 @@
+# from-scratch: the policy's own init under torch seed 0
+epoch 0001 learning_rate 0x3b9af4a5 0.004728870932012796
+epoch 0001 policy_loss 0xbe839933 -0.257028192281723
+epoch 0001 value_loss 0x3e0289db 0.12747900187969208
+epoch 0001 entropy 0x4070594c 3.7554502487182617
+epoch 0001 total_loss 0xbe212493 -0.157366082072258
+epoch 0001 old_approx_kl 0xbb617b00 -0.003440558910369873
+epoch 0001 approx_kl 0x36e20000 6.735324859619141e-06
+epoch 0001 clipfrac 0x00000000 0.0
+epoch 0001 importance 0x3f8070f6 1.0034472942352295
+epoch 0001 master proj_in.weight torch.float32 (3, 8268) d8d0a31728a0da59eba648c7e1c280d661baab383ac437bd388a0c0a7f5ee136
+epoch 0001 master proj_out.weight torch.float32 (44, 3) df81be08d31172afcf43f25731d9a86e68f7a80c810c04e7f6ee77d0ea65bb57
+epoch 0001 master blocks.0.proj_gates.weight torch.float32 (9, 3) 14dc21f6623cb2fc8125a66368642eb35459d077d0b3a9011bef0b426a62190b

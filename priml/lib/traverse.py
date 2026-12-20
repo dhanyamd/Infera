@@ -1,0 +1,240 @@
+"""Utilities for recursively traversing nested object structures.
+
+This module provides tools for walking through complex nested data structures
+including sequences, mappings, sets, and objects with __slots__ or __dict__.
+"""
+
+from __future__ import annotations
+
+from collections.abc import (
+    Callable,
+    Iterator,
+    Mapping,
+    Sequence,
+    Set as AbstractSet,
+)
+from typing import cast
+
+import re
+
+
+__all__ = [
+    "could_path_lead_to_pattern",
+    "path_matches_pattern",
+    "recursively_iterate_over_object_descendants",
+    "should_recurse_for_patterns",
+]
+
+
+def recursively_iterate_over_object_descendants(
+    value: object,
+    *,
+    recurse: Callable[[tuple[int | str, ...], object], bool] = lambda _path, _obj: True,
+    seen: set[int] | None = None,
+    path: tuple[int | str, ...] = (),
+) -> Iterator[tuple[tuple[int | str, ...], object]]:
+    """Recursively iterate over nested object descendants.
+
+    Similar to TensorFlow's _flatten_module, this recursively traverses sequences,
+    mappings, sets, and object attributes while tracking paths, avoiding cycles,
+    and yielding (path, value) tuples.
+
+    Every path is visited: an object reachable along two paths (a shared list,
+    or an interned small int) is yielded under each. Only a cycle -- an object
+    that is its own ancestor -- stops the descent.
+
+    Args:
+      value: The root value to traverse.
+      recurse: Predicate (path, obj) -> bool. If True, yields obj and recurses
+        into children. If False, skips. Defaults to always recursing.
+      seen: Object IDs never to enter, plus the current ancestors while the
+        walk is inside them. Created if None.
+      path: Current path to this value (tuple of indices/keys from root).
+
+    Yields:
+      path: Path tuple of int indices (sequences/sets) or str keys (mappings/attrs).
+      value: Value at that path.
+
+    """
+    if seen is None:
+        seen = set()
+
+    value_id = id(value)
+    if value_id in seen or not recurse(path, value):
+        return
+
+    yield path, value
+
+    # Ancestors only: marking every visited id once suppressed each later path
+    # to an equal interned atom or a shared list, even one first reached under
+    # a pruned branch.
+    seen.add(value_id)
+    try:
+        yield from _iterate_children(value, recurse=recurse, seen=seen, path=path)
+    finally:
+        seen.discard(value_id)
+
+
+def path_matches_pattern(path: tuple[int | str, ...] | str, pattern: str) -> bool:
+    """Check if a path matches a glob pattern.
+
+    Supports glob patterns: "key" (prefix match), "key.*", "key.*.bar", "*", "**".
+
+    Args:
+      path: Path as tuple or dot-separated string.
+      pattern: Glob pattern to match against.
+
+    Returns:
+      match: True if path matches pattern.
+
+    """
+    path_str = ".".join(str(p) for p in path) if isinstance(path, tuple) else path
+
+    if pattern == "**":
+        return True
+
+    parts = pattern.split(".")
+    regex_parts = list[str]()
+
+    for part in parts:
+        if part == "*":
+            regex_parts.append(r"[^.]+")
+        else:
+            regex_parts.append(re.escape(part))
+
+    regex_pattern = r"\.".join(regex_parts)
+
+    if "*" in pattern:
+        regex_pattern = f"^{regex_pattern}$"
+    else:
+        regex_pattern = f"^{regex_pattern}(?:\\.|$)"
+
+    return bool(re.match(regex_pattern, path_str))
+
+
+def could_path_lead_to_pattern(path_str: str, pattern: str) -> bool:
+    """Check if a path could potentially lead to matching the pattern.
+
+    Returns True if:
+    1. The path matches the pattern (at the target)
+    2. The path is a prefix that could lead to the pattern (on the way)
+    3. The path is a child of a matching path (past the target, exploring contents)
+
+    Args:
+      path_str: Dot-separated path string.
+      pattern: Glob pattern to match against.
+
+    Returns:
+      could_match: True if path matches, could lead to, or is child of match.
+
+    """
+    if path_matches_pattern(path_str, pattern):
+        return True
+
+    path_parts = path_str.split(".")
+    parts = pattern.split(".")
+    # Past the target: only the ancestor as long as the pattern can match it.
+    if len(path_parts) > len(parts):
+        return path_matches_pattern(".".join(path_parts[: len(parts)]), pattern)
+    # On the way: every segment so far agrees with the pattern's.
+    return all(
+        part in {"*", segment} for part, segment in zip(parts, path_parts, strict=False)
+    )
+
+
+def should_recurse_for_patterns(
+    path: tuple[int | str, ...],
+    include: set[str] | None,
+    exclude: set[str],
+) -> bool:
+    """Determine if we should recurse into a path based on include/exclude patterns.
+
+    Args:
+      path: Current path tuple.
+      include: Include patterns (None means include all).
+      exclude: Exclude patterns.
+
+    Returns:
+      recurse: True if we should traverse into this path.
+
+    """
+    if not path:
+        return True
+
+    path_str = ".".join(str(p) for p in path)
+
+    if any(path_matches_pattern(path_str, p) for p in exclude):
+        return False
+
+    if include is None:
+        return True
+
+    return any(could_path_lead_to_pattern(path_str, p) for p in include)
+
+
+def _iterate_children(
+    value: object,
+    *,
+    recurse: Callable[[tuple[int | str, ...], object], bool],
+    seen: set[int],
+    path: tuple[int | str, ...],
+) -> Iterator[tuple[tuple[int | str, ...], object]]:
+    """Recurse into each child of ``value``, keyed by index, key, or attribute."""
+    if isinstance(value, Sequence) and not isinstance(value, (str, bytes)):
+        for i, item in enumerate(value):
+            yield from recursively_iterate_over_object_descendants(
+                item,
+                recurse=recurse,
+                seen=seen,
+                path=(*path, i),
+            )
+    elif isinstance(value, Mapping):
+        for k, v in cast(Mapping[str, object], value).items():
+            yield from recursively_iterate_over_object_descendants(
+                v,
+                recurse=recurse,
+                seen=seen,
+                path=(*path, k),
+            )
+    elif isinstance(value, AbstractSet):
+        for i, item in enumerate(value):
+            yield from recursively_iterate_over_object_descendants(
+                item,
+                recurse=recurse,
+                seen=seen,
+                path=(*path, i),
+            )
+    else:
+        # Handle objects with __slots__ and/or __dict__.
+        if hasattr(type(value), "__slots__"):
+            seen_slots = set[str]()
+            for cls in type(value).__mro__:
+                slots = getattr(cls, "__slots__", ())
+                if isinstance(slots, str):
+                    slots = (slots,)
+                for slot in slots:
+                    if slot in seen_slots or slot == "__dict__":
+                        continue
+                    seen_slots.add(slot)
+                    try:
+                        slot_value: object = getattr(value, slot)  # pyright: ignore[reportAny] -- The traversed value is arbitrary; getattr_static would yield the slot descriptor, not the value.
+                    except AttributeError:
+                        continue
+                    yield from recursively_iterate_over_object_descendants(
+                        slot_value,
+                        recurse=recurse,
+                        seen=seen,
+                        path=(*path, slot),
+                    )
+        if hasattr(value, "__dict__"):
+            for key in sorted(vars(value)):
+                try:
+                    attr_value: object = getattr(value, key)  # pyright: ignore[reportAny] -- The traversed value is arbitrary.
+                except AttributeError:
+                    continue
+                yield from recursively_iterate_over_object_descendants(
+                    attr_value,
+                    recurse=recurse,
+                    seen=seen,
+                    path=(*path, key),
+                )

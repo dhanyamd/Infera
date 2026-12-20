@@ -85,6 +85,7 @@ from __future__ import annotations
 
 import re
 import tempfile
+import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import (Any, Callable, Dict, List, NamedTuple, Optional,
@@ -587,6 +588,32 @@ def _coverage_problem(knowledge: Knowledge) -> str:
     return ""
 
 
+def _display_payload(env: Any) -> Dict[str, Any]:
+    """Forward an agent's chosen results view onto the live event.
+
+    The agent reasons about how its result should be shown; this only carries
+    that decision to the panel. An agent that stayed silent leaves the panel on
+    its data-driven inference.
+    """
+    display = getattr(env, "display", None)
+    if display is None or not getattr(display, "panels", ()):
+        return {}
+    accent = _ROLE_ACCENT.get(str(getattr(env, "role", "")).upper(), "sky")
+    return {
+        "view": "narrative",
+        "text_panels": [
+            {"label": p.label, "body": p.body, "accent": accent} for p in display.panels
+        ],
+    }
+
+
+_ROLE_ACCENT = {
+    "RESEARCHER": "lilac", "EXPLORER": "lilac",
+    "SCIENTIST": "sky", "PLANNER": "sky",
+    "CRITIC": "rose", "CODER": "ink",
+}
+
+
 def work(bench: Bench, knowledge: Knowledge, workdir: str,
          *, task: str = "", earned: str = "", turns: int = 24,
          number: int = 0, opens_with: str = OPENS_WITH,
@@ -685,8 +712,15 @@ def work(bench: Bench, knowledge: Knowledge, workdir: str,
                 for h in resume]
         rnd.fronts = tuple(fronts.values())
     current = knowledge
+    overridden_fronts: set[str] = set()
+    if hasattr(bench, "emit"):
+        bench.emit({"type": "round_start", "round": number or 1, "rounds": number or 1, "turns": turns, "task": task})
 
     while pending:
+        pause_ev = getattr(bench, "pause_event", None)
+        while pause_ev is not None and getattr(pause_ev, "is_set", lambda: False)():
+            time.sleep(0.12)
+
         if len(log) >= turns:
             first = pending[0]
             _unfinished(
@@ -710,9 +744,13 @@ def work(bench: Bench, knowledge: Knowledge, workdir: str,
         if (not log and not resume
                 and getattr(current, "corpus_path", "")
                 and not getattr(current, "cluster_map", "")):
+            if hasattr(bench, "emit"):
+                bench.emit({"type": "explorer_start", "batches": 1})
             cmap, exp_cost, exp_exhausted, _ = explorer.comprehend(
                 bench, current, workdir, reader_model=reader_model)
             rnd.explorer_cost_usd += exp_cost
+            if hasattr(bench, "emit"):
+                bench.emit({"type": "explorer_end", "cost_usd": exp_cost})
             if exp_exhausted:
                 _unfinished(rnd, fronts,
                             f"the usage limit was reached: {exp_exhausted}")
@@ -758,6 +796,31 @@ def work(bench: Bench, knowledge: Knowledge, workdir: str,
                            for run, room, scoped, item, allow_repair in jobs]
                 results = [future.result() for future in futures]
         log.extend(results)
+        if hasattr(bench, "emit"):
+            for idx_offset, turn in enumerate(results):
+                env_obj = turn.envelope
+                bench.emit(
+                    {
+                        "type": "turn_done",
+                        "role": turn.role,
+                        "front": turn.front,
+                        "cwd": getattr(turn.session, "workdir", ""),
+                        "turn_index": len(log) - len(results) + idx_offset + 1,
+                        "turns_budget": turns,
+                        "round": number or 1,
+                        "thought": getattr(env_obj, "thought", "") if env_obj is not None else turn.broke,
+                        **_display_payload(env_obj),
+                        "findings": [
+                            {
+                                "claim": f.claim,
+                                "checked": f.checked,
+                                "filed": list(f.filed),
+                                "front": f.front,
+                            }
+                            for f in (getattr(env_obj, "findings", ()) if env_obj is not None else ())
+                        ],
+                    }
+                )
 
         if fronts:
             for turn in results:
@@ -773,7 +836,19 @@ def work(bench: Bench, knowledge: Knowledge, workdir: str,
                             if turn.role == "SCIENTIST" and turn.envelope.fronts),
                            None)
             if opening is not None:
-                fronts = {h: FrontProgress(handle=h) for h in opening.fronts}
+                proposed = list(opening.fronts)
+                gate_fn = getattr(bench, "front_gate", None)
+                if callable(gate_fn):
+                    snap_for_gate = refresh() if refresh is not None else current
+                    approved_set = set(gate_fn(tuple(proposed), snap_for_gate))
+                    overridden_fronts = {h for h in proposed if h not in approved_set}
+                    proposed = [h for h in proposed if h in approved_set]
+                    if not proposed:
+                        _unfinished(
+                            rnd, fronts,
+                            "all proposed research fronts were overridden at the operator gate")
+                        break
+                fronts = {h: FrontProgress(handle=h) for h in proposed}
                 rnd.fronts = tuple(fronts.values())
                 for turn in results:
                     _observe(fronts, turn)
@@ -818,10 +893,11 @@ def work(bench: Bench, knowledge: Knowledge, workdir: str,
         for item, turn in zip(wave, results):
             env = turn.envelope
             assert env is not None
-            if env.fronts and tuple(env.fronts) != tuple(fronts):
-                if (turn.role == "SCIENTIST" and len(env.fronts) > len(fronts)
-                        and tuple(env.fronts)[:len(fronts)] == tuple(fronts)):
-                    for h in env.fronts[len(fronts):]:
+            effective_env_fronts = tuple(h for h in env.fronts if h not in overridden_fronts)
+            if effective_env_fronts and effective_env_fronts != tuple(fronts):
+                if (turn.role == "SCIENTIST" and len(effective_env_fronts) > len(fronts)
+                        and effective_env_fronts[:len(fronts)] == tuple(fronts)):
+                    for h in effective_env_fronts[len(fronts):]:
                         fronts[h] = FrontProgress(handle=h)
                     rnd.fronts = tuple(fronts.values())
                 else:
@@ -832,9 +908,10 @@ def work(bench: Bench, knowledge: Knowledge, workdir: str,
                     break
             if env.done:
                 continue
-            fresh = [ask for ask in env.asks
+            raw_asks = [a for a in env.asks if a.front not in overridden_fronts]
+            fresh = [ask for ask in raw_asks
                      if not _looping(history, (ask.role, ask.because))]
-            last_repeats += len(env.asks) - len(fresh)
+            last_repeats += len(raw_asks) - len(fresh)
             unknown = next((ask.front for ask in fresh
                             if ask.front and ask.front not in fronts), None)
             if unknown:

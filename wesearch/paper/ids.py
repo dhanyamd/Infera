@@ -1,0 +1,150 @@
+"""Paper identifier parsing and canonicalization.
+
+Detect whether a user-supplied string is a DOI or an arXiv id, strip common
+URL/scheme wrappers, and produce the canonical bare form plus the wire/slug
+spellings the backends and the PDF cache need.
+"""
+
+from __future__ import annotations
+
+from typing import TYPE_CHECKING
+
+import re
+
+from wesearch.paper.errors import InvalidIdError
+
+
+if TYPE_CHECKING:
+    from wesearch.paper.types import IdType
+
+
+__all__ = [
+    "ARXIV_URL_RE",
+    "id_slug",
+    "looks_like_paper_id",
+    "normalize_id",
+    "s2_wire_id",
+]
+
+# arXiv id embedded in an arxiv.org abs/pdf URL; group 1 is the bare id.
+ARXIV_URL_RE = re.compile(r"arxiv\.org/(?:abs|pdf)/([\w.-]+/\d+|\d{4}\.\d{4,5})")
+
+
+def normalize_id(raw: str) -> tuple[IdType, str]:
+    """Parse a user-supplied identifier into ``(kind, canonical)``.
+
+    Accepts DOIs with or without the ``https://doi.org/`` / ``doi:`` prefix,
+    arXiv ids with or without ``arXiv:`` / ``arxiv.org/abs/`` wrapping, bare
+    new-style ids (``2106.15928``), and old-style ids (``hep-th/9901001``).
+
+    Args:
+      raw: User-supplied identifier string.
+
+    Returns:
+      kind: ``"doi"`` or ``"arxiv"``.
+      canonical: Bare identifier with no prefix.
+
+    Raises:
+      InvalidIdError: When the shape matches neither DOI nor arXiv.
+
+    """
+    doi_prefixes = (
+        "https://doi.org/",
+        "http://doi.org/",
+        "https://dx.doi.org/",
+        "http://dx.doi.org/",
+        "doi:",
+    )
+    arxiv_prefixes = (
+        "https://arxiv.org/abs/",
+        "http://arxiv.org/abs/",
+        "https://arxiv.org/pdf/",
+        "http://arxiv.org/pdf/",
+        "arxiv:",
+        "arxiv.org/abs/",
+    )
+    s = raw.strip()
+    if not s:
+        raise InvalidIdError("Empty identifier.")
+
+    # A matched prefix pins the family, so a ``doi:`` value is never read as arXiv.
+    lower = s.lower()
+    forced: IdType | None = None
+    for prefix in doi_prefixes:
+        if lower.startswith(prefix):
+            s = s[len(prefix) :]
+            forced = "doi"
+            break
+    if forced is None:
+        for prefix in arxiv_prefixes:
+            if lower.startswith(prefix):
+                s = s[len(prefix) :]
+                if s.lower().endswith(".pdf"):
+                    s = s[:-4]
+                forced = "arxiv"
+                break
+
+    # DOI: 10.<registrant>/<suffix>; registrant is 4+ digits (ISO 26324) and the
+    # suffix is opaque (slashes, dots, colons all legal).
+    if forced != "arxiv" and re.match(r"^(10\.\d{4,})/(\S+)$", s):
+        return "doi", s
+    # arXiv new style NNNN.NNNNN[vN]; old style <subject>/NNNNNNN[vN] for
+    # pre-April-2007 papers.
+    if forced != "doi" and (
+        re.match(r"^(\d{4}\.\d{4,5})(v\d+)?$", s)
+        or re.match(r"^([a-z-]+(?:\.[A-Z]{2})?)/(\d{7})(v\d+)?$", s)
+    ):
+        return "arxiv", s
+    raise InvalidIdError(
+        f"Unrecognized identifier shape: {raw!r}. "
+        "Expected DOI (10.xxxx/yyy) or arXiv id (NNNN.NNNNN, "
+        "arXiv:NNNN.NNNNN, or hep-th/NNNNNNN).",
+    )
+
+
+def looks_like_paper_id(token: str) -> bool:
+    """Whether ``token`` parses as a DOI or arXiv id.
+
+    Args:
+      token: String to test.
+
+    Returns:
+      valid: Whether :func:`normalize_id` accepts ``token``.
+
+    """
+    try:
+        _ = normalize_id(token)
+    except InvalidIdError:
+        return False
+    return True
+
+
+def s2_wire_id(kind: IdType, canonical: str) -> str:
+    """Build the prefixed form S2 accepts in a URL path: ``DOI:...``/``ARXIV:...``.
+
+    Args:
+      kind: ``"doi"`` or ``"arxiv"``.
+      canonical: Bare identifier from :func:`normalize_id`.
+
+    Returns:
+      wire_id: ``DOI:<canonical>`` or ``ARXIV:<canonical>``.
+
+    """
+    return f"DOI:{canonical}" if kind == "doi" else f"ARXIV:{canonical}"
+
+
+def id_slug(kind: IdType, canonical: str) -> str:
+    """Build a filesystem-safe slug for a paper id.
+
+    Args:
+      kind: ``"doi"`` or ``"arxiv"``.
+      canonical: Bare identifier from :func:`normalize_id`.
+
+    Returns:
+      slug: ``<kind>_<canonical>`` with each character outside
+        ``[A-Za-z0-9._-]`` replaced by ``_``. Not injective, and unbounded.
+
+    """
+    prefix = "doi" if kind == "doi" else "arxiv"
+    safe = re.sub(r"[^A-Za-z0-9._-]", "_", canonical)
+    return f"{prefix}_{safe}"

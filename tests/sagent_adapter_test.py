@@ -103,7 +103,10 @@ def test_bench_routes_coder_to_sagent_and_attaches_wesearch_mcp(tmp_path, monkey
         "command": sys.executable,
         "args": ["-m", "wesearch.mcp.server"],
     }
-    assert "pkg-atlas" not in mcp_payload["mcpServers"]
+    assert mcp_payload["mcpServers"]["pkg-atlas"] == {
+        "command": sys.executable,
+        "args": ["-m", "lab.pkg_atlas"],
+    }
     assert bench._child_env(cli="claude")["CLAUDE_CODE_PROMPT_CACHE_TTL"] == "1h"
     assert r_sess.answer == "research ok"
 
@@ -208,3 +211,31 @@ def test_workspace_provisions_packaged_skills_and_gemini_mcp_without_repo_dotfol
     bench._prepare_workspace(tools._REPO_ROOT, "claude", "RESEARCHER")
     for dot in (".claude", ".gemini", ".sagent"):
         assert not (tools._REPO_ROOT / dot).exists()
+
+
+def test_sagent_passes_name_effort_and_extracts_journal_spend_and_outward(tmp_path, monkeypatch) -> None:
+    from trackinizer.sagent.journal.types import TokenUsage
+
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "xdg"))
+    seen_argv: list[list[str]] = []
+
+    def fake_run(argv, **kw):
+        seen_argv.append(list(argv))
+        sess_path = Path(argv[argv.index("--session") + 1])
+        sess_path.parent.mkdir(parents=True, exist_ok=True)
+        sess_path.write_text(
+            record_line(ToolCall(call_id="p1", name="PaperDetails", arguments={"paper_id": "2501.00001"})).decode()
+            + record_line(TokenUsage(info={"spend_usd": 0.0425})).decode()
+            + record_line(AssistantMessage(content="complete")).decode()
+        )
+        return SimpleNamespace(stdout=json.dumps({"content": "complete"}), stderr="", returncode=0)
+
+    monkeypatch.setattr(tools.subprocess, "run", fake_run)
+    bench = tools.Bench(cli="sagent", model="google/gemini-hydrogen-4.0", thinking=12000, autonomy=tools.SANDBOXED)
+    sess = bench.ask("SCIENTIST", "find frontier", str(tmp_path), charter="CHARTER")
+
+    argv = seen_argv[0]
+    assert argv[argv.index("--name") + 1] == "SCIENTIST"
+    assert argv[argv.index("--effort") + 1] == "high"
+    assert sess.looked_outward == 1
+    assert abs(sess.cost_usd - 0.0425) < 1e-9

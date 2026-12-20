@@ -333,7 +333,10 @@ class Bench:
                  sequential: bool = False,
                  coder_cli: str = "",
                  coder_model: str = "",
-                 wesearch: bool = False):
+                 wesearch: bool = False,
+                 on_event: Optional[Any] = None,
+                 front_gate: Optional[Any] = None,
+                 pause_event: Optional[Any] = None):
         if cli not in ADAPTERS:
             raise ValueError(
                 f"no adapter for {cli!r}; the repo ships "
@@ -359,6 +362,18 @@ class Bench:
         self.env: Dict[str, str] = dict(env) if env else {}
         self.thinking = THINKING if thinking is None else thinking
         self.sequential = bool(sequential)
+        self.on_event = on_event
+        self.front_gate = front_gate
+        self.pause_event = pause_event
+
+    def emit(self, event: Dict[str, Any]) -> None:
+        """Deliver a structured live telemetry event when a TUI listener is attached."""
+        cb = getattr(self, "on_event", None)
+        if callable(cb):
+            try:
+                cb(event)
+            except Exception:
+                pass
 
     def _route(self, role: str, model: Optional[str]) -> Tuple[str, Adapter, str]:
         """Select CLI, adapter, and model for ``role`` (routing CODER when overridden)."""
@@ -393,7 +408,7 @@ class Bench:
         })
 
     def _mcp_config(self, active_cli: str, role: str = "") -> str:
-        """Inline MCP config exposing ``pkg-atlas`` (CODER/PLANNER) and ``wesearch`` (claude/gemini).
+        """Inline MCP config exposing ``pkg-atlas`` (working roles) and ``wesearch`` (claude/gemini).
 
         ``sagent`` already ships native ``wesearch`` tools (``PaperSearch``,
         ``PaperDetails``, ``PaperFetch``, ``PaperAuthor``, ``WebSearch``,
@@ -402,7 +417,7 @@ class Bench:
         """
         base_role = role.split(":", 1)[0].strip().upper()
         servers: Dict[str, Any] = {}
-        if base_role in ("CODER", "PLANNER"):
+        if base_role in ("SCIENTIST", "RESEARCHER", "PLANNER", "CODER", "CRITIC"):
             servers["pkg-atlas"] = {
                 "command": sys.executable,
                 "args": ["-m", "lab.pkg_atlas"],
@@ -603,6 +618,9 @@ class Bench:
             if hasattr(active_adapter, "session_path"):
                 session_path_hint = active_adapter.session_path(cwd, session_id_hint)
             argv = [binary, "--output-format", "json"]
+            base_role = role.split(":", 1)[0].strip()
+            if base_role:
+                argv += ["--name", base_role]
             if session_path_hint is not None:
                 argv += ["--session", str(session_path_hint)]
             append_parts: List[str] = []
@@ -619,6 +637,9 @@ class Bench:
                 argv += ["--append-system-prompt", "\n\n".join(append_parts)]
             if effective_model:
                 argv += ["--model", effective_model]
+            effective_sagent_thinking = self.thinking if thinking is None else thinking
+            if effective_sagent_thinking > 0:
+                argv += ["--effort", "high"]
             if tools is not None:
                 parsed_tools = [t for t in re.split(r"[\s,]+", tools.strip()) if t]
                 argv += ["--tools", *(parsed_tools or ["none"])]
@@ -650,34 +671,55 @@ class Bench:
             room.setdefault("MAX_THINKING_TOKENS", str(effective_thinking))
 
         started = time.monotonic()
-        session = None
-        for attempt in range(3):
-            try:
-                done = subprocess.run(
-                    argv, input=stdin_payload, cwd=str(cwd),
-                    env=self._child_env(room, cli=active_cli, adapter=active_adapter),
-                    capture_output=True, text=True,
-                    timeout=timeout or self.timeout, check=False)
-                raw, err, code = done.stdout, done.stderr, done.returncode
-            except subprocess.TimeoutExpired as expired:
-                raw = ""
-                err = f"timed out after {expired.timeout}s"
-                code = -1
+        tailer = None
+        if callable(getattr(self, "on_event", None)) and not role.upper().startswith("READER"):
+            from lab.tui.stream import SessionStreamTailer
 
-            session = self._read_result(
-                role, raw, err, code, cwd,
-                cli=active_cli, model=effective_model, adapter=active_adapter,
-                session_id_hint=session_id_hint, session_path_hint=session_path_hint)
-            if attempt < 2 and session.exhausted:
-                wait_match = re.search(r"\((\d+)s\)", session.exhausted)
-                if wait_match:
-                    wait_s = int(wait_match.group(1))
-                    if 0 < wait_s <= 90:
-                        time.sleep(min(wait_s + 5, 95))
-                        continue
-            break
-        assert session is not None
-        session.seconds = time.monotonic() - started
+            tailer = SessionStreamTailer(
+                cwd=cwd,
+                cli=active_cli,
+                adapter=active_adapter,
+                role=role,
+                on_event=self.on_event,
+                session_path_hint=session_path_hint,
+            )
+            tailer.start()
+
+        session = None
+        try:
+            for attempt in range(3):
+                try:
+                    done = subprocess.run(
+                        argv, input=stdin_payload, cwd=str(cwd),
+                        env=self._child_env(room, cli=active_cli, adapter=active_adapter),
+                        capture_output=True, text=True,
+                        timeout=timeout or self.timeout, check=False)
+                    raw, err, code = done.stdout, done.stderr, done.returncode
+                except subprocess.TimeoutExpired as expired:
+                    raw = ""
+                    err = f"timed out after {expired.timeout}s"
+                    code = -1
+
+                session = self._read_result(
+                    role, raw, err, code, cwd,
+                    cli=active_cli, model=effective_model, adapter=active_adapter,
+                    session_id_hint=session_id_hint, session_path_hint=session_path_hint)
+                if attempt < 2 and session.exhausted:
+                    wait_match = re.search(r"\((\d+)s\)", session.exhausted)
+                    if wait_match:
+                        wait_s = int(wait_match.group(1))
+                        if 0 < wait_s <= 90:
+                            time.sleep(min(wait_s + 5, 95))
+                            continue
+                break
+            assert session is not None
+            session.seconds = time.monotonic() - started
+        finally:
+            if tailer is not None:
+                tailer.stop(
+                    cost_usd=float(getattr(session, "cost_usd", 0.0) or 0.0),
+                    seconds=time.monotonic() - started,
+                )
         return session
 
     # -- reading what came back ------------------------------------------
@@ -880,10 +922,23 @@ class Bench:
                 1 for r in records
                 if type(r).__name__ == "ToolCall"
                 and any(tok in str(getattr(r, "name", "") or "").lower()
-                        for tok in ("websearch", "webfetch", "web_search", "web_fetch", "papersearch", "paperfetch"))
+                        for tok in (
+                            "websearch", "webfetch", "web_search", "web_fetch",
+                            "webbrowser", "papersearch", "paperfetch",
+                            "paperdetails", "paperauthor",
+                        ))
             )
             if trail_outward:
                 session.looked_outward = trail_outward
+        if session.cost_usd == 0.0 and records:
+            trail_cost = 0.0
+            for r in records:
+                if type(r).__name__ == "TokenUsage":
+                    info = getattr(r, "info", None)
+                    if isinstance(info, Mapping):
+                        trail_cost += float(info.get("spend_usd") or 0.0)
+            if trail_cost > 0.0:
+                session.cost_usd = trail_cost
 
 
 def _extract_json_dict(text: str) -> Optional[Dict[str, Any]]:

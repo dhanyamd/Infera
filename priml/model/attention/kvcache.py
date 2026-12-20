@@ -1,0 +1,226 @@
+"""Static pre-allocated key-value cache for autoregressive generation."""
+
+from __future__ import annotations
+
+from typing import TYPE_CHECKING, Protocol, override
+
+from torch import Tensor, nn
+
+import torch
+
+from priml.model.custom_types import DepthIndex, HasDepthIndex, is_cached_attention
+
+
+if TYPE_CHECKING:
+    from collections.abc import Iterator
+
+
+class HasModules(Protocol):
+    """A module tree, walked to find every cached attention."""
+
+    def modules(self) -> Iterator[nn.Module]:
+        """Yield every submodule, the root included."""
+        ...
+
+
+class KVCache:
+    """Static pre-allocated key-value cache for autoregressive generation.
+
+    Pre-allocates tensors of shape [..., H, max_seq, D] and writes new
+    KV pairs at an offset. Appends cost the number of incoming tokens; FIFO
+    eviction copies the retained prefix when capacity is exceeded.
+
+    FIFO uses sliced copy (not torch.roll) for torch.compile compat.
+    For maximum throughput, HuggingFace and vLLM use custom CUDA
+    kernels (PagedAttention, etc.).
+    """
+
+    __slots__ = ("k", "length", "seen", "v")
+
+    def __init__(self, k: Tensor, v: Tensor, length: int | None = None) -> None:
+        self.k: Tensor = k
+        self.v: Tensor = v
+        self.length = length if length is not None else k.shape[-2]
+        # Total tokens ever written. Unlike ``length`` (capped at
+        # ``max_seq`` by FIFO eviction) ``seen`` grows monotonically, so
+        # RoPE can keep assigning absolute positions past capacity.
+        self.seen: int = self.length
+
+    @classmethod
+    def alloc(
+        cls,
+        *,
+        batch: int | tuple[int, ...],
+        num_heads: int,
+        max_seq: int,
+        channels_head: int,
+        channels_v_head: int | None = None,
+        device: torch.device | str | None = None,
+        dtype: torch.dtype | None = None,
+    ) -> KVCache:
+        """Pre-allocate an empty cache.
+
+        ``channels_v_head`` defaults to ``channels_head`` (symmetric K/V,
+        standard MHA/GQA). MLA needs independent dims: it caches the
+        compressed latent as K (``kv_lora_rank`` channels) and the rotary key
+        as V (``qk_rope`` channels), both with one head.
+
+        Args:
+          batch: Batch size (int) or shape tuple for multi-batch dims.
+          num_heads: Number of attention heads.
+          max_seq: Maximum sequence length to allocate.
+          channels_head: K/Q channels per head (key dimension).
+          channels_v_head: V channels per head; defaults to channels_head.
+          device: torch device or device string (CPU/CUDA).
+          dtype: torch dtype (float32, bfloat16, etc).
+
+        Returns:
+          result: Empty KVCache with allocated tensors and length=0.
+
+        """
+        if isinstance(batch, int):
+            batch = (batch,)
+        v_dim = channels_head if channels_v_head is None else channels_v_head
+        k_shape = (*batch, num_heads, max_seq, channels_head)
+        v_shape = (*batch, num_heads, max_seq, v_dim)
+        return cls(
+            k=torch.zeros(k_shape, device=device, dtype=dtype),
+            v=torch.zeros(v_shape, device=device, dtype=dtype),
+            length=0,
+        )
+
+    @property
+    def max_seq(self) -> int:
+        """Return the maximum number of cached positions."""
+        return self.k.shape[-2]
+
+    def freeze(self) -> KVCache:
+        """Return a frozen shared-storage view (update becomes a no-op).
+
+        The view shares the cache tensors and captures ``length`` and ``seen``
+        at freeze time. Its tensors remain writable through either cache.
+
+        Returns:
+          frozen: Shared-storage KVCache view with captured progress metadata.
+
+        """
+        frozen = _FrozenKVCache(self.k, self.v, self.length)
+        # Preserve the monotonic total so post-freeze RoPE keeps assigning
+        # correct absolute positions; the constructor reset it to ``length``.
+        frozen.seen = self.seen
+        return frozen
+
+    def update(self, k: Tensor, v: Tensor) -> tuple[Tensor, Tensor]:
+        """Write new KV pairs into the cache and return the valid slice.
+
+        If the cache is full, shifts old entries out (FIFO) to make room.
+        Uses sliced copy instead of torch.roll for torch.compile compat. A
+        rejected update leaves the cache as it was.
+
+        Args:
+          k: New key tensor of shape [..., seq_len, channels_head].
+          v: New value tensor of shape [..., seq_len, channels_v_head].
+
+        Returns:
+          k: Valid key-cache slice after the update.
+          v: Valid value-cache slice after the update.
+
+        Raises:
+          ValueError: ``k`` and ``v`` differ in length, or either cannot be
+            written into the cache.
+
+        """
+        s = k.shape[-2]
+        if v.shape[-2] != s:
+            raise ValueError(
+                f"Got {s} keys and {v.shape[-2]} values; keys and values pair "
+                "up one per token.",
+            )
+        if s > self.max_seq:
+            raise ValueError(
+                f"Update length {s} exceeds cache capacity {self.max_seq}.",
+            )
+        overflow = self.length + s - self.max_seq
+        # Every fallible step runs before eviction moves anything, so a failed
+        # write leaves the cache as it was.
+        staged: list[Tensor] = []
+        for new, store in ((k, self.k), (v, self.v)):
+            slot = store[..., :s, :].shape
+            try:
+                fits = torch.broadcast_shapes(new.shape, slot) == slot
+            except RuntimeError:
+                fits = False
+            if not fits:
+                raise ValueError(
+                    f"Cannot write {tuple(new.shape)} into the cache's "
+                    f"{tuple(slot)} slot.",
+                )
+            # The copy also detaches ``new`` from the cache, which eviction
+            # would overwrite when ``new`` is a view of it.
+            staged.append(store.new_empty(slot).copy_(new))
+        if overflow > 0:
+            keep = self.length - overflow
+            self.k[..., :keep, :] = self.k[..., overflow : self.length, :].clone()
+            self.v[..., :keep, :] = self.v[..., overflow : self.length, :].clone()
+            self.length = keep
+        end = self.length + s
+        self.k[..., self.length : end, :] = staged[0]
+        self.v[..., self.length : end, :] = staged[1]
+        self.length = end
+        self.seen += s
+        return self.k[..., :end, :], self.v[..., :end, :]
+
+
+def alloc_layer_cache(
+    model: HasModules,
+    *,
+    batch: int | tuple[int, ...],
+    max_seq: int,
+    device: torch.device | str | None = None,
+    dtype: torch.dtype | None = None,
+) -> dict[DepthIndex, object]:
+    """Allocate one cache slot for every cached attention in ``model``.
+
+    Args:
+      model: Module tree containing cached attentions.
+      batch: Batch size or batch shape.
+      max_seq: Maximum sequence length.
+      device: Device for allocated tensors.
+      dtype: Dtype for allocated tensors.
+
+    Returns:
+      cache: Mutable state keyed by each attention's full depth index.
+
+    """
+    result: dict[DepthIndex, object] = {}
+    owners: dict[DepthIndex, str] = {}
+    for module_index, module in enumerate(model.modules()):
+        name = f"{type(module).__name__}[{module_index}]"
+        if not is_cached_attention(module):
+            continue
+        if not isinstance(module, HasDepthIndex):
+            raise TypeError(f"Cached attention {name} has no depth_index.")
+        key = module.depth_index
+        if not key:
+            raise ValueError(f"Cached attention {name} has an empty depth_index.")
+        if key in result:
+            raise ValueError(
+                f"Duplicate depth_index {key}: {owners[key]!r} and {name!r}.",
+            )
+        result[key] = module.alloc_kv_cache(
+            batch=batch,
+            max_seq=max_seq,
+            device=device,
+            dtype=dtype,
+        )
+        owners[key] = name
+    return result
+
+
+class _FrozenKVCache(KVCache):
+    """KV cache where update is a no-op (for CFG / multiple forward passes)."""
+
+    @override
+    def update(self, k: Tensor, v: Tensor) -> tuple[Tensor, Tensor]:
+        del k, v
+        return self.k[..., : self.length, :], self.v[..., : self.length, :]

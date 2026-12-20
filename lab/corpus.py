@@ -866,10 +866,47 @@ def _cluster_reading(data: dict[str, Any], order: str = "dfs"
             }
             for future, (label, index) in pending.items():
                 views[(label, index)] = future.result()
-    cluster_views = [views[("cluster", index)]
-                     for index in range(len(clusters["groups"]))]
-    island_views = [views[("island", index)]
-                    for index in range(len(islands["groups"]))]
+    def _band_rank(v: dict[str, Any]) -> tuple[int, int, str, int, str]:
+        k = str(v.get("key", ""))
+        head, _, tail = k.partition("#")
+        return (
+            -int(v.get("boundary_edges", 0)),
+            -int(v.get("edges", 0)),
+            head,
+            int(tail) if tail.isdigit() else 0,
+            k,
+        )
+
+    def _stratified_order(items: Sequence[dict[str, Any]]) -> list[dict[str, Any]]:
+        """Interleave large, medium, and compact clusters round-robin deterministically.
+
+        Avoids both mega-hub monopoly (sorting purely by -size) and low-ID stub
+        starvation (sorting purely by handle), giving every size regime equal exposure.
+        """
+        ranked = sorted(items, key=lambda v: (-int(v.get("size", 0)), _band_rank(v)))
+        n = len(ranked)
+        if n <= 3:
+            return ranked
+        thirds = max(1, (n + 2) // 3)
+        bands = [
+            sorted(ranked[:thirds], key=_band_rank),
+            sorted(ranked[thirds : 2 * thirds], key=_band_rank),
+            sorted(ranked[2 * thirds :], key=_band_rank),
+        ]
+        out: list[dict[str, Any]] = []
+        max_len = max(len(b) for b in bands)
+        for i in range(max_len):
+            for band in bands:
+                if i < len(band):
+                    out.append(band[i])
+        return out
+
+    cluster_views = _stratified_order(
+        [views[("cluster", index)] for index in range(len(clusters["groups"]))]
+    )
+    island_views = _stratified_order(
+        [views[("island", index)] for index in range(len(islands["groups"]))]
+    )
     all_records = set(data["by_id"])
     cluster_covered = {handle for group in clusters["groups"]
                        for handle in group["members"]}
@@ -1372,19 +1409,7 @@ def _clusters_cli(data: dict[str, Any], args: argparse.Namespace) -> Any:
     offset = int(getattr(args, "offset", 0) or 0)
     limit = int(getattr(args, "limit", 0) or 0)
     if brief:
-        ordered_clusters = sorted(
-            reading["clusters"],
-            key=lambda v: (-int(v.get("size", 0)),
-                           -int(v.get("boundary_edges", 0)),
-                           -int(v.get("edges", 0)),
-                           str(v.get("key", ""))))
-        ordered_islands = sorted(
-            reading["islands"],
-            key=lambda v: (-int(v.get("size", 0)),
-                           -int(v.get("boundary_edges", 0)),
-                           -int(v.get("edges", 0)),
-                           str(v.get("key", ""))))
-        items = ordered_islands + ordered_clusters
+        items = reading["islands"] + reading["clusters"]
         sliced = items[offset:offset + limit] if limit > 0 else items[offset:]
         cov = reading["coverage"]
         lines = [

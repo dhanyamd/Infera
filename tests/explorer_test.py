@@ -160,3 +160,29 @@ def test_comprehend_reuses_sibling_cache_across_materialize_timestamps(tmp_path)
     assert cost == 0.0
     assert not exhausted and not sessions
     assert (second_dir / "cluster_map.json").is_file()
+
+
+def test_comprehend_renders_shared_threads_across_unlinked_clusters(tmp_path) -> None:
+    k = _two_island_graph()
+    k.materialize(tmp_path)
+
+    class _SharedThreadBench(Bench):
+        def ask(self, role, prompt, workdir, **kwargs):
+            return Session(
+                role=role, cli=self.cli, model=self.model, cost_usd=0.02,
+                structured={
+                    "clusters": [
+                        {"cluster": "island:Issue#1", "comprehension": "Warmup line Issue#1 -> Belief#1."},
+                        {"cluster": "island:Issue#2", "comprehension": "BF16 line Issue#2 -> Belief#2."},
+                    ],
+                    "shared_threads": [
+                        "Unlinked gradient/precision threshold parallels across Belief#1 and Belief#2."
+                    ],
+                },
+            )
+
+    rendered, _, exhausted, _ = explorer.comprehend(_SharedThreadBench(cli="claude", model="opus"), k, str(tmp_path))
+    assert not exhausted
+    assert "UNLINKED KNOWLEDGE FLOWS (INTERNAL & MULTI-CLUSTER):" in rendered
+    assert "Unlinked gradient/precision threshold parallels" in rendered
+    assert "not the full boundary of knowledge flow" in rendered

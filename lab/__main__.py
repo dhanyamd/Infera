@@ -200,6 +200,22 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         default="",
         help="Optional compute backend hint exposed to sandboxed engineers (e.g. 'modal').",
     )
+    parser.add_argument(
+        "--tui",
+        action="store_true",
+        help="Launch the full-screen 12.5Hz interactive Infera Discovery TUI (terminal).",
+    )
+    parser.add_argument(
+        "--demo",
+        action="store_true",
+        help="Run the interactive multi-domain live TUI showcase (zero paid API calls).",
+    )
+    parser.add_argument(
+        "--domain",
+        choices=("ml", "chip", "bio", "quant"),
+        default="ml",
+        help="Initial domain telemetry preset when running --tui --demo (default: ml).",
+    )
     return parser.parse_args(argv)
 
 
@@ -264,6 +280,13 @@ def main(argv: list[str] | None = None) -> int:
     workdir = Path(args.workdir).resolve()
     workdir.mkdir(parents=True, exist_ok=True)
 
+    if getattr(args, "tui", False) and getattr(args, "demo", False):
+        from lab.tui.app import InferaTUIApp
+
+        app = InferaTUIApp(demo_mode=True, initial_domain=getattr(args, "domain", "ml"))
+        app.run()
+        return 0
+
     snapshot = build_snapshot(args)
 
     print("═════════════════════════════════════════════════════════════════")
@@ -310,6 +333,79 @@ def main(argv: list[str] | None = None) -> int:
             sys.exit(f"Error: resume-carried file not found at {cp}")
         resume_carried = cp.read_text()
 
+    resume_handles = tuple(h.strip() for h in args.resume.split(",") if h.strip())
+
+    if getattr(args, "tui", False):
+        import threading
+        from lab.tui.app import InferaTUIApp
+        from lab.tui.bus import EventBus
+        from lab.tui.state import TUIStore
+
+        store = TUIStore()
+        # Everything the engine learns goes through the bus: an in-process
+        # queue the TUI drains at 20 Hz, plus an append-only JSONL log beside
+        # the run so a reopened TUI replays what it missed and anything sharing
+        # the directory can stream into it.
+        bus = EventBus.from_env(workdir)
+        pause_ev = threading.Event()
+        try:
+            store.hydrate_from_knowledge(snapshot())
+        except Exception:
+            pass
+        store.hardware_summary = (
+            f"{args.cli.upper()} ({args.model or 'default'}) · "
+            f"{'Modal GPU' if getattr(args, 'gpu', '') == 'modal' else 'Local Sandbox'}"
+        )
+        bench.on_event = bus.publish
+        bench.front_gate = store.request_front_approval
+        bench.pause_event = pause_ev
+
+        def _toggle_pause(is_paused: bool) -> None:
+            if is_paused:
+                pause_ev.set()
+            else:
+                pause_ev.clear()
+
+        def _bg_campaign(st: TUIStore) -> None:
+            def _tracked_snapshot():
+                k = snapshot()
+                st.hydrate_from_knowledge(k)
+                return k
+
+            campaign.run(
+                bench,
+                snapshot=_tracked_snapshot,
+                workdir=str(workdir),
+                rounds=args.rounds,
+                turns=args.turns,
+                task=args.task,
+                earned=initial_earned,
+                seed=args.seed,
+                reliability=args.reliability,
+                resume=resume_handles,
+                resume_role=getattr(args, "resume_role", "RESEARCHER"),
+                resume_literature=bool(getattr(args, "resume_literature", False)),
+                resume_executed=bool(getattr(args, "resume_executed", False)),
+                resume_reviewed=bool(getattr(args, "resume_reviewed", False)),
+                resume_carried=resume_carried,
+                resume_carried_from=getattr(args, "resume_carried_from", ""),
+                autonomy=args.autonomy,
+                reader_model=getattr(args, "reader_model", ""),
+            )
+
+        app = InferaTUIApp(
+            store=store,
+            demo_mode=False,
+            background_runner=_bg_campaign,
+            pause_callback=_toggle_pause,
+            bus=bus,
+        )
+        try:
+            app.run()
+        finally:
+            bus.close()
+        return 0
+
     campaign_result = campaign.run(
         bench,
         snapshot=snapshot,
@@ -320,7 +416,7 @@ def main(argv: list[str] | None = None) -> int:
         earned=initial_earned,
         seed=args.seed,
         reliability=args.reliability,
-        resume=tuple(h.strip() for h in args.resume.split(',') if h.strip()),
+        resume=resume_handles,
         resume_role=getattr(args, "resume_role", "RESEARCHER"),
         resume_literature=bool(getattr(args, "resume_literature", False)),
         resume_executed=bool(getattr(args, "resume_executed", False)),

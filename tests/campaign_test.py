@@ -513,7 +513,7 @@ def test_the_seal_in_force_survives_an_unreconciled_round() -> None:
     assert campaign._last_seal([]) is None
 
 
-def test_campaign_inherits_latest_sibling_skill(tmp_path, monkeypatch) -> None:
+def test_campaign_does_not_leak_sibling_skill(tmp_path, monkeypatch) -> None:
     prev = tmp_path / "workdir_round5_test"
     prev.mkdir()
     (prev / "MUTATED_SKILL.md").write_text(
@@ -529,7 +529,7 @@ def test_campaign_inherits_latest_sibling_skill(tmp_path, monkeypatch) -> None:
     monkeypatch.setattr(campaign.one_round, "work", fake_work)
     campaign.run(campaign.Bench(cli="claude"), snapshot=lambda: None,
                  workdir=str(fresh), rounds=1)
-    assert "Carry 2x2 ablation forward." in seen["earned"]
+    assert "Carry 2x2 ablation forward." not in seen["earned"]
 
 
 def test_campaign_falls_back_to_agents_rules_when_no_mutated_skill(tmp_path, monkeypatch) -> None:

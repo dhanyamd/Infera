@@ -230,14 +230,10 @@ def run(bench: Bench, *, snapshot: Callable[[], Any], workdir: str,
     us.
     """
     if not earned:
-        candidates = [Path(workdir) / "MUTATED_SKILL.md"]
-        parent = Path(workdir).resolve().parent
-        if parent.is_dir():
-            siblings = [p for p in parent.glob("workdir_*/MUTATED_SKILL.md")
-                        if p.parent.resolve() != Path(workdir).resolve()]
-            siblings.sort(key=lambda p: p.stat().st_mtime, reverse=True)
-            candidates.extend(siblings)
-        candidates.append(Path(__file__).resolve().parent.parent / "AGENTS.md")
+        candidates = [
+            Path(workdir) / "MUTATED_SKILL.md",
+            Path(__file__).resolve().parent.parent / "AGENTS.md",
+        ]
         for persisted_skill in candidates:
             try:
                 if not persisted_skill.exists():

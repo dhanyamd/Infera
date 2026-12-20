@@ -186,3 +186,104 @@ class SourceResult(AtlasBaseModel):
     has_more: bool = False
     source: str = ""
     note: str = ""
+
+
+SourceKind = Literal["local", "pypi", "npm", "crates", "github", "arxiv", "pdf", "web"]
+
+
+class DocChunk(AtlasBaseModel):
+    """Line-numbered section chunk extracted from docs, repos, PDFs, or arXiv papers."""
+
+    source: str
+    rel_path: str
+    abs_path: str
+    title: str = ""
+    start_line: int = 1
+    end_line: int = 1
+    text: str
+
+
+class DocHit(AtlasBaseModel):
+    """Ranked text-chunk match returned by ``atlas_docs``."""
+
+    score: float
+    source: str
+    rel_path: str
+    abs_path: str
+    title: str = ""
+    start_line: int = 1
+    end_line: int = 1
+    snippet: str = ""
+
+
+class IndexedSourceInfo(AtlasBaseModel):
+    """Summary of one locally or remotely ingested repository, package, PDF, or doc source."""
+
+    source: str
+    kind: SourceKind
+    root_path: str
+    file_count: int = 0
+    chunk_count: int = 0
+    python_packages: list[str] = Field(default_factory=list)
+
+
+class IndexSourcesResult(AtlasBaseModel):
+    """Response payload for ``atlas_index``."""
+
+    indexed: list[IndexedSourceInfo] = Field(default_factory=list)
+    errors: dict[str, str] = Field(default_factory=dict)
+
+
+class DocsSearchResult(AtlasBaseModel):
+    """Response payload for ``atlas_docs``."""
+
+    query: str
+    mode: Literal["bm25", "grep"] = "bm25"
+    source_filter: str = ""
+    total_matches: int = 0
+    hits: list[DocHit] = Field(default_factory=list)
+
+
+class ExploreResult(AtlasBaseModel):
+    """Response payload for ``atlas_explore``."""
+
+    target: str
+    root_path: str = ""
+    total_files: int = 0
+    tree: list[str] = Field(default_factory=list)
+    doc_files: list[str] = Field(default_factory=list)
+    python_modules: list[str] = Field(default_factory=list)
+    non_py_symbols: list[str] = Field(default_factory=list)
+    cli_scripts: dict[str, str] = Field(default_factory=dict)
+    note: str = ""
+
+
+class RegistryHit(AtlasBaseModel):
+    """Package/repository candidate returned by ``atlas_registry``."""
+
+    ecosystem: Literal["pypi", "npm", "crates", "go", "github"]
+    name: str
+    version: str = ""
+    description: str = ""
+    url: str = ""
+    index_spec: str
+    score: float = 0.0
+
+
+class RegistrySearchResult(AtlasBaseModel):
+    """Response payload for ``atlas_registry``."""
+
+    query: str
+    ecosystem: str = "all"
+    hits: list[RegistryHit] = Field(default_factory=list)
+    errors: dict[str, str] = Field(default_factory=dict)
+
+
+class ResearchResult(AtlasBaseModel):
+    """Cross-source synthesis returned by ``atlas_research``."""
+
+    question: str
+    ingested: list[IndexedSourceInfo] = Field(default_factory=list)
+    symbol_hits: list[SearchHit] = Field(default_factory=list)
+    doc_hits: list[DocHit] = Field(default_factory=list)
+    errors: dict[str, str] = Field(default_factory=dict)

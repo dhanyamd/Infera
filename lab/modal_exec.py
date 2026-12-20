@@ -118,18 +118,29 @@ def run_script(
         serialized=True,
     )
     def _remote_cmd(cmd: Sequence[str] | str) -> dict[str, Any]:
-        proc = subprocess.run(
+        env = dict(os.environ, PYTHONUNBUFFERED="1")
+        proc = subprocess.Popen(
             cmd,
             shell=isinstance(cmd, str),
             cwd="/work",
-            capture_output=True,
+            env=env,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
             text=True,
-            check=False,
+            bufsize=1,
         )
+        out_lines: list[str] = []
+        assert proc.stdout is not None
+        for line in proc.stdout:
+            out_lines.append(line)
+            sys.stdout.write(line)
+            sys.stdout.flush()
+        stderr_txt = proc.stderr.read() if proc.stderr is not None else ""
+        returncode = proc.wait()
         return {
-            "returncode": proc.returncode,
-            "stdout": proc.stdout,
-            "stderr": proc.stderr,
+            "returncode": returncode,
+            "stdout": "".join(out_lines),
+            "stderr": stderr_txt,
         }
 
     with modal.enable_output():

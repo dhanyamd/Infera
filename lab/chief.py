@@ -79,7 +79,7 @@ Go standard by standard. Say what each one did and whether that is a regression.
 </independent_readings_synthesis>
 
 <method_mutation_engine>
-Examine the round's actual scientific arc, not only whether its runs finished cleanly. Ask whether the lab attacked deep cross-cluster uncertainties and unexplained anomalies — or drifted toward isolated, quickly-testable convenience questions and shallow proxy experiments.
+Examine the round's actual scientific arc, not only whether its runs finished cleanly. Ask whether the lab attacked deep structural uncertainties and unexplained anomalies — or drifted toward quickly-testable convenience questions and shallow proxy experiments.
 
 Keep scientific discoveries and inventions complete within each round rather than forcing future rounds to perpetually patch last round's algorithm. `earned` mutates general research capability and methodology across the four metrics (`SUBSTANCE`, `COVERAGE`, `DISCOVERY`, `CALIBRATION`) rather than carrying forward narrow content assignments: diagnose how future rounds should explore broader uncharted territory, establish deeper load-bearing structure, sharpen calibration, or synthesize SOTA-beating mechanisms across any frontier on the graph.
 
