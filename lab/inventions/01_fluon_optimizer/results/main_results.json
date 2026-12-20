@@ -1,0 +1,2354 @@
+[
+  {
+    "tag": "main_AdamW_FP32_s101",
+    "mode": "AdamW_FP32",
+    "lr": 0.001,
+    "aux_lr": 0.003,
+    "seed": 101,
+    "bf16_weights": false,
+    "n_params": 124373760,
+    "gpu": "NVIDIA H100 80GB HBM3",
+    "tokens_per_step": 131072,
+    "total_tokens": 157286400,
+    "state_pct_fp32": 200.0,
+    "peak_vram_mb": 22274.0,
+    "compile_s": 20.8,
+    "total_s": 376.2,
+    "tok_per_s": 442537.0,
+    "final_val_loss": 4.0862,
+    "final_val_ppl": 59.51,
+    "curve": [
+      {
+        "step": 0,
+        "tokens": 0,
+        "wall_s": 0.0,
+        "val_loss": 10.967,
+        "val_ppl": 57932.25
+      },
+      {
+        "step": 100,
+        "tokens": 13107200,
+        "wall_s": 49.5,
+        "val_loss": 6.4331,
+        "val_ppl": 622.08
+      },
+      {
+        "step": 200,
+        "tokens": 26214400,
+        "wall_s": 79.08,
+        "val_loss": 5.9031,
+        "val_ppl": 366.16
+      },
+      {
+        "step": 300,
+        "tokens": 39321600,
+        "wall_s": 108.75,
+        "val_loss": 5.4771,
+        "val_ppl": 239.16
+      },
+      {
+        "step": 400,
+        "tokens": 52428800,
+        "wall_s": 138.38,
+        "val_loss": 5.1065,
+        "val_ppl": 165.09
+      },
+      {
+        "step": 500,
+        "tokens": 65536000,
+        "wall_s": 168.06,
+        "val_loss": 4.8182,
+        "val_ppl": 123.74
+      },
+      {
+        "step": 600,
+        "tokens": 78643200,
+        "wall_s": 197.71,
+        "val_loss": 4.5757,
+        "val_ppl": 97.09
+      },
+      {
+        "step": 700,
+        "tokens": 91750400,
+        "wall_s": 227.37,
+        "val_loss": 4.4087,
+        "val_ppl": 82.17
+      },
+      {
+        "step": 800,
+        "tokens": 104857600,
+        "wall_s": 257.05,
+        "val_loss": 4.2932,
+        "val_ppl": 73.2
+      },
+      {
+        "step": 900,
+        "tokens": 117964800,
+        "wall_s": 286.72,
+        "val_loss": 4.2107,
+        "val_ppl": 67.4
+      },
+      {
+        "step": 1000,
+        "tokens": 131072000,
+        "wall_s": 316.42,
+        "val_loss": 4.1524,
+        "val_ppl": 63.59
+      },
+      {
+        "step": 1100,
+        "tokens": 144179200,
+        "wall_s": 346.11,
+        "val_loss": 4.1137,
+        "val_ppl": 61.17
+      },
+      {
+        "step": 1200,
+        "tokens": 157286400,
+        "wall_s": 375.77,
+        "val_loss": 4.0862,
+        "val_ppl": 59.51
+      }
+    ]
+  },
+  {
+    "tag": "main_AdamW_8bit_s101",
+    "mode": "AdamW_8bit",
+    "lr": 0.001,
+    "aux_lr": 0.003,
+    "seed": 101,
+    "bf16_weights": false,
+    "n_params": 124373760,
+    "gpu": "NVIDIA H100 80GB HBM3",
+    "tokens_per_step": 131072,
+    "total_tokens": 157286400,
+    "state_pct_fp32": 50.78,
+    "peak_vram_mb": 21555.2,
+    "compile_s": 20.0,
+    "total_s": 385.8,
+    "tok_per_s": 430029.0,
+    "final_val_loss": 4.0909,
+    "final_val_ppl": 59.79,
+    "curve": [
+      {
+        "step": 0,
+        "tokens": 0,
+        "wall_s": 0.0,
+        "val_loss": 10.967,
+        "val_ppl": 57932.25
+      },
+      {
+        "step": 100,
+        "tokens": 13107200,
+        "wall_s": 49.48,
+        "val_loss": 6.4488,
+        "val_ppl": 631.96
+      },
+      {
+        "step": 200,
+        "tokens": 26214400,
+        "wall_s": 79.97,
+        "val_loss": 5.9163,
+        "val_ppl": 371.04
+      },
+      {
+        "step": 300,
+        "tokens": 39321600,
+        "wall_s": 110.48,
+        "val_loss": 5.4931,
+        "val_ppl": 243.01
+      },
+      {
+        "step": 400,
+        "tokens": 52428800,
+        "wall_s": 140.98,
+        "val_loss": 5.1097,
+        "val_ppl": 165.63
+      },
+      {
+        "step": 500,
+        "tokens": 65536000,
+        "wall_s": 171.5,
+        "val_loss": 4.8265,
+        "val_ppl": 124.78
+      },
+      {
+        "step": 600,
+        "tokens": 78643200,
+        "wall_s": 202.03,
+        "val_loss": 4.5842,
+        "val_ppl": 97.93
+      },
+      {
+        "step": 700,
+        "tokens": 91750400,
+        "wall_s": 232.55,
+        "val_loss": 4.4125,
+        "val_ppl": 82.47
+      },
+      {
+        "step": 800,
+        "tokens": 104857600,
+        "wall_s": 263.07,
+        "val_loss": 4.2991,
+        "val_ppl": 73.64
+      },
+      {
+        "step": 900,
+        "tokens": 117964800,
+        "wall_s": 293.66,
+        "val_loss": 4.2157,
+        "val_ppl": 67.74
+      },
+      {
+        "step": 1000,
+        "tokens": 131072000,
+        "wall_s": 324.18,
+        "val_loss": 4.1571,
+        "val_ppl": 63.89
+      },
+      {
+        "step": 1100,
+        "tokens": 144179200,
+        "wall_s": 354.7,
+        "val_loss": 4.117,
+        "val_ppl": 61.38
+      },
+      {
+        "step": 1200,
+        "tokens": 157286400,
+        "wall_s": 385.28,
+        "val_loss": 4.0909,
+        "val_ppl": 59.79
+      }
+    ]
+  },
+  {
+    "tag": "main_Muon_Keller_s101",
+    "mode": "Muon_Keller",
+    "lr": 0.06,
+    "aux_lr": 0.003,
+    "seed": 101,
+    "bf16_weights": false,
+    "n_params": 124373760,
+    "gpu": "NVIDIA H100 80GB HBM3",
+    "tokens_per_step": 131072,
+    "total_tokens": 157286400,
+    "state_pct_fp32": 97.57,
+    "peak_vram_mb": 21785.2,
+    "compile_s": 20.0,
+    "total_s": 408.3,
+    "tok_per_s": 405037.0,
+    "final_val_loss": 3.726,
+    "final_val_ppl": 41.51,
+    "curve": [
+      {
+        "step": 0,
+        "tokens": 0,
+        "wall_s": 0.0,
+        "val_loss": 10.967,
+        "val_ppl": 57932.25
+      },
+      {
+        "step": 100,
+        "tokens": 13107200,
+        "wall_s": 51.56,
+        "val_loss": 5.9306,
+        "val_ppl": 376.37
+      },
+      {
+        "step": 200,
+        "tokens": 26214400,
+        "wall_s": 84.04,
+        "val_loss": 5.1664,
+        "val_ppl": 175.29
+      },
+      {
+        "step": 300,
+        "tokens": 39321600,
+        "wall_s": 116.78,
+        "val_loss": 4.7112,
+        "val_ppl": 111.19
+      },
+      {
+        "step": 400,
+        "tokens": 52428800,
+        "wall_s": 149.16,
+        "val_loss": 4.4768,
+        "val_ppl": 87.95
+      },
+      {
+        "step": 500,
+        "tokens": 65536000,
+        "wall_s": 182.06,
+        "val_loss": 4.3235,
+        "val_ppl": 75.45
+      },
+      {
+        "step": 600,
+        "tokens": 78643200,
+        "wall_s": 214.41,
+        "val_loss": 4.2011,
+        "val_ppl": 66.76
+      },
+      {
+        "step": 700,
+        "tokens": 91750400,
+        "wall_s": 246.65,
+        "val_loss": 4.0929,
+        "val_ppl": 59.91
+      },
+      {
+        "step": 800,
+        "tokens": 104857600,
+        "wall_s": 278.87,
+        "val_loss": 3.9917,
+        "val_ppl": 54.15
+      },
+      {
+        "step": 900,
+        "tokens": 117964800,
+        "wall_s": 311.07,
+        "val_loss": 3.9017,
+        "val_ppl": 49.49
+      },
+      {
+        "step": 1000,
+        "tokens": 131072000,
+        "wall_s": 343.27,
+        "val_loss": 3.8254,
+        "val_ppl": 45.85
+      },
+      {
+        "step": 1100,
+        "tokens": 144179200,
+        "wall_s": 375.64,
+        "val_loss": 3.7647,
+        "val_ppl": 43.15
+      },
+      {
+        "step": 1200,
+        "tokens": 157286400,
+        "wall_s": 407.83,
+        "val_loss": 3.726,
+        "val_ppl": 41.51
+      }
+    ]
+  },
+  {
+    "tag": "main_Muon_Moonlight_s101",
+    "mode": "Muon_Moonlight",
+    "lr": 0.005,
+    "aux_lr": 0.003,
+    "seed": 101,
+    "bf16_weights": false,
+    "n_params": 124373760,
+    "gpu": "NVIDIA H100 80GB HBM3",
+    "tokens_per_step": 131072,
+    "total_tokens": 157286400,
+    "state_pct_fp32": 97.57,
+    "peak_vram_mb": 21785.2,
+    "compile_s": 18.0,
+    "total_s": 404.2,
+    "tok_per_s": 407214.0,
+    "final_val_loss": 3.7387,
+    "final_val_ppl": 42.04,
+    "curve": [
+      {
+        "step": 0,
+        "tokens": 0,
+        "wall_s": 0.0,
+        "val_loss": 10.967,
+        "val_ppl": 57932.25
+      },
+      {
+        "step": 100,
+        "tokens": 13107200,
+        "wall_s": 49.1,
+        "val_loss": 5.8644,
+        "val_ppl": 352.28
+      },
+      {
+        "step": 200,
+        "tokens": 26214400,
+        "wall_s": 81.12,
+        "val_loss": 5.1001,
+        "val_ppl": 164.03
+      },
+      {
+        "step": 300,
+        "tokens": 39321600,
+        "wall_s": 113.17,
+        "val_loss": 4.6556,
+        "val_ppl": 105.18
+      },
+      {
+        "step": 400,
+        "tokens": 52428800,
+        "wall_s": 145.32,
+        "val_loss": 4.4011,
+        "val_ppl": 81.54
+      },
+      {
+        "step": 500,
+        "tokens": 65536000,
+        "wall_s": 177.53,
+        "val_loss": 4.2271,
+        "val_ppl": 68.52
+      },
+      {
+        "step": 600,
+        "tokens": 78643200,
+        "wall_s": 210.21,
+        "val_loss": 4.1009,
+        "val_ppl": 60.39
+      },
+      {
+        "step": 700,
+        "tokens": 91750400,
+        "wall_s": 243.14,
+        "val_loss": 3.9993,
+        "val_ppl": 54.56
+      },
+      {
+        "step": 800,
+        "tokens": 104857600,
+        "wall_s": 275.47,
+        "val_loss": 3.9162,
+        "val_ppl": 50.21
+      },
+      {
+        "step": 900,
+        "tokens": 117964800,
+        "wall_s": 307.57,
+        "val_loss": 3.8492,
+        "val_ppl": 46.96
+      },
+      {
+        "step": 1000,
+        "tokens": 131072000,
+        "wall_s": 339.64,
+        "val_loss": 3.7992,
+        "val_ppl": 44.66
+      },
+      {
+        "step": 1100,
+        "tokens": 144179200,
+        "wall_s": 371.69,
+        "val_loss": 3.7629,
+        "val_ppl": 43.07
+      },
+      {
+        "step": 1200,
+        "tokens": 157286400,
+        "wall_s": 403.73,
+        "val_loss": 3.7387,
+        "val_ppl": 42.04
+      }
+    ]
+  },
+  {
+    "tag": "main_Muon_8bit_s101",
+    "mode": "Muon_8bit",
+    "lr": 0.005,
+    "aux_lr": 0.003,
+    "seed": 101,
+    "bf16_weights": false,
+    "n_params": 124373760,
+    "gpu": "NVIDIA H100 80GB HBM3",
+    "tokens_per_step": 131072,
+    "total_tokens": 157286400,
+    "state_pct_fp32": 80.56,
+    "peak_vram_mb": 21700.5,
+    "compile_s": 24.9,
+    "total_s": 443.7,
+    "tok_per_s": 375530.0,
+    "final_val_loss": 3.7477,
+    "final_val_ppl": 42.42,
+    "curve": [
+      {
+        "step": 0,
+        "tokens": 0,
+        "wall_s": 0.0,
+        "val_loss": 10.967,
+        "val_ppl": 57932.25
+      },
+      {
+        "step": 100,
+        "tokens": 13107200,
+        "wall_s": 58.48,
+        "val_loss": 5.8664,
+        "val_ppl": 352.96
+      },
+      {
+        "step": 200,
+        "tokens": 26214400,
+        "wall_s": 93.19,
+        "val_loss": 5.1014,
+        "val_ppl": 164.26
+      },
+      {
+        "step": 300,
+        "tokens": 39321600,
+        "wall_s": 127.73,
+        "val_loss": 4.6597,
+        "val_ppl": 105.6
+      },
+      {
+        "step": 400,
+        "tokens": 52428800,
+        "wall_s": 162.39,
+        "val_loss": 4.4124,
+        "val_ppl": 82.46
+      },
+      {
+        "step": 500,
+        "tokens": 65536000,
+        "wall_s": 197.13,
+        "val_loss": 4.2444,
+        "val_ppl": 69.71
+      },
+      {
+        "step": 600,
+        "tokens": 78643200,
+        "wall_s": 231.97,
+        "val_loss": 4.1155,
+        "val_ppl": 61.28
+      },
+      {
+        "step": 700,
+        "tokens": 91750400,
+        "wall_s": 266.88,
+        "val_loss": 4.0138,
+        "val_ppl": 55.35
+      },
+      {
+        "step": 800,
+        "tokens": 104857600,
+        "wall_s": 301.71,
+        "val_loss": 3.93,
+        "val_ppl": 50.91
+      },
+      {
+        "step": 900,
+        "tokens": 117964800,
+        "wall_s": 336.46,
+        "val_loss": 3.8599,
+        "val_ppl": 47.46
+      },
+      {
+        "step": 1000,
+        "tokens": 131072000,
+        "wall_s": 373.57,
+        "val_loss": 3.809,
+        "val_ppl": 45.1
+      },
+      {
+        "step": 1100,
+        "tokens": 144179200,
+        "wall_s": 408.46,
+        "val_loss": 3.7725,
+        "val_ppl": 43.49
+      },
+      {
+        "step": 1200,
+        "tokens": 157286400,
+        "wall_s": 443.21,
+        "val_loss": 3.7477,
+        "val_ppl": 42.42
+      }
+    ]
+  },
+  {
+    "tag": "main_MuonQ4_s101",
+    "mode": "MuonQ4",
+    "lr": 0.015,
+    "aux_lr": 0.003,
+    "seed": 101,
+    "bf16_weights": false,
+    "n_params": 124373760,
+    "gpu": "NVIDIA H100 80GB HBM3",
+    "tokens_per_step": 131072,
+    "total_tokens": 157286400,
+    "state_pct_fp32": 72.83,
+    "peak_vram_mb": 21664.0,
+    "compile_s": 25.7,
+    "total_s": 592.7,
+    "tok_per_s": 277386.0,
+    "final_val_loss": 3.8524,
+    "final_val_ppl": 47.11,
+    "curve": [
+      {
+        "step": 0,
+        "tokens": 0,
+        "wall_s": 0.0,
+        "val_loss": 10.967,
+        "val_ppl": 57932.25
+      },
+      {
+        "step": 100,
+        "tokens": 13107200,
+        "wall_s": 71.53,
+        "val_loss": 5.98,
+        "val_ppl": 395.45
+      },
+      {
+        "step": 200,
+        "tokens": 26214400,
+        "wall_s": 118.66,
+        "val_loss": 5.2719,
+        "val_ppl": 194.79
+      },
+      {
+        "step": 300,
+        "tokens": 39321600,
+        "wall_s": 166.22,
+        "val_loss": 4.8671,
+        "val_ppl": 129.95
+      },
+      {
+        "step": 400,
+        "tokens": 52428800,
+        "wall_s": 213.79,
+        "val_loss": 4.5918,
+        "val_ppl": 98.67
+      },
+      {
+        "step": 500,
+        "tokens": 65536000,
+        "wall_s": 260.94,
+        "val_loss": 4.4127,
+        "val_ppl": 82.5
+      },
+      {
+        "step": 600,
+        "tokens": 78643200,
+        "wall_s": 308.22,
+        "val_loss": 4.2682,
+        "val_ppl": 71.39
+      },
+      {
+        "step": 700,
+        "tokens": 91750400,
+        "wall_s": 355.68,
+        "val_loss": 4.1532,
+        "val_ppl": 63.64
+      },
+      {
+        "step": 800,
+        "tokens": 104857600,
+        "wall_s": 403.01,
+        "val_loss": 4.0511,
+        "val_ppl": 57.46
+      },
+      {
+        "step": 900,
+        "tokens": 117964800,
+        "wall_s": 450.34,
+        "val_loss": 3.9741,
+        "val_ppl": 53.2
+      },
+      {
+        "step": 1000,
+        "tokens": 131072000,
+        "wall_s": 497.63,
+        "val_loss": 3.9163,
+        "val_ppl": 50.21
+      },
+      {
+        "step": 1100,
+        "tokens": 144179200,
+        "wall_s": 544.93,
+        "val_loss": 3.8769,
+        "val_ppl": 48.27
+      },
+      {
+        "step": 1200,
+        "tokens": 157286400,
+        "wall_s": 592.2,
+        "val_loss": 3.8524,
+        "val_ppl": 47.11
+      }
+    ]
+  },
+  {
+    "tag": "main_AlignTrust_Int8_Rel_s101",
+    "mode": "AlignTrust_Int8_Rel",
+    "lr": 0.03,
+    "aux_lr": 0.003,
+    "seed": 101,
+    "bf16_weights": false,
+    "n_params": 124373760,
+    "gpu": "NVIDIA H100 80GB HBM3",
+    "tokens_per_step": 131072,
+    "total_tokens": 157286400,
+    "state_pct_fp32": 25.16,
+    "peak_vram_mb": 21438.2,
+    "compile_s": 26.8,
+    "total_s": 466.2,
+    "tok_per_s": 358015.0,
+    "final_val_loss": 3.7206,
+    "final_val_ppl": 41.29,
+    "curve": [
+      {
+        "step": 0,
+        "tokens": 0,
+        "wall_s": 0.0,
+        "val_loss": 10.967,
+        "val_ppl": 57932.25
+      },
+      {
+        "step": 100,
+        "tokens": 13107200,
+        "wall_s": 62.38,
+        "val_loss": 5.9386,
+        "val_ppl": 379.39
+      },
+      {
+        "step": 200,
+        "tokens": 26214400,
+        "wall_s": 98.13,
+        "val_loss": 5.1452,
+        "val_ppl": 171.61
+      },
+      {
+        "step": 300,
+        "tokens": 39321600,
+        "wall_s": 135.22,
+        "val_loss": 4.6825,
+        "val_ppl": 108.04
+      },
+      {
+        "step": 400,
+        "tokens": 52428800,
+        "wall_s": 172.62,
+        "val_loss": 4.4672,
+        "val_ppl": 87.12
+      },
+      {
+        "step": 500,
+        "tokens": 65536000,
+        "wall_s": 209.2,
+        "val_loss": 4.3272,
+        "val_ppl": 75.74
+      },
+      {
+        "step": 600,
+        "tokens": 78643200,
+        "wall_s": 245.52,
+        "val_loss": 4.1988,
+        "val_ppl": 66.61
+      },
+      {
+        "step": 700,
+        "tokens": 91750400,
+        "wall_s": 281.69,
+        "val_loss": 4.0776,
+        "val_ppl": 59.0
+      },
+      {
+        "step": 800,
+        "tokens": 104857600,
+        "wall_s": 318.0,
+        "val_loss": 3.9741,
+        "val_ppl": 53.2
+      },
+      {
+        "step": 900,
+        "tokens": 117964800,
+        "wall_s": 354.31,
+        "val_loss": 3.881,
+        "val_ppl": 48.47
+      },
+      {
+        "step": 1000,
+        "tokens": 131072000,
+        "wall_s": 390.89,
+        "val_loss": 3.8086,
+        "val_ppl": 45.09
+      },
+      {
+        "step": 1100,
+        "tokens": 144179200,
+        "wall_s": 428.17,
+        "val_loss": 3.7545,
+        "val_ppl": 42.71
+      },
+      {
+        "step": 1200,
+        "tokens": 157286400,
+        "wall_s": 465.68,
+        "val_loss": 3.7206,
+        "val_ppl": 41.29
+      }
+    ]
+  },
+  {
+    "tag": "main_AdamW_FP32_s102",
+    "mode": "AdamW_FP32",
+    "lr": 0.001,
+    "aux_lr": 0.003,
+    "seed": 102,
+    "bf16_weights": false,
+    "n_params": 124373760,
+    "gpu": "NVIDIA H100 80GB HBM3",
+    "tokens_per_step": 131072,
+    "total_tokens": 157286400,
+    "state_pct_fp32": 200.0,
+    "peak_vram_mb": 22274.0,
+    "compile_s": 27.8,
+    "total_s": 383.5,
+    "tok_per_s": 442173.0,
+    "final_val_loss": 4.0867,
+    "final_val_ppl": 59.55,
+    "curve": [
+      {
+        "step": 0,
+        "tokens": 0,
+        "wall_s": 0.0,
+        "val_loss": 11.0231,
+        "val_ppl": 61271.8
+      },
+      {
+        "step": 100,
+        "tokens": 13107200,
+        "wall_s": 56.59,
+        "val_loss": 6.418,
+        "val_ppl": 612.78
+      },
+      {
+        "step": 200,
+        "tokens": 26214400,
+        "wall_s": 86.24,
+        "val_loss": 5.9036,
+        "val_ppl": 366.36
+      },
+      {
+        "step": 300,
+        "tokens": 39321600,
+        "wall_s": 115.87,
+        "val_loss": 5.472,
+        "val_ppl": 237.95
+      },
+      {
+        "step": 400,
+        "tokens": 52428800,
+        "wall_s": 145.57,
+        "val_loss": 5.1071,
+        "val_ppl": 165.19
+      },
+      {
+        "step": 500,
+        "tokens": 65536000,
+        "wall_s": 175.23,
+        "val_loss": 4.8187,
+        "val_ppl": 123.8
+      },
+      {
+        "step": 600,
+        "tokens": 78643200,
+        "wall_s": 204.96,
+        "val_loss": 4.5861,
+        "val_ppl": 98.11
+      },
+      {
+        "step": 700,
+        "tokens": 91750400,
+        "wall_s": 234.64,
+        "val_loss": 4.4072,
+        "val_ppl": 82.04
+      },
+      {
+        "step": 800,
+        "tokens": 104857600,
+        "wall_s": 264.3,
+        "val_loss": 4.2928,
+        "val_ppl": 73.17
+      },
+      {
+        "step": 900,
+        "tokens": 117964800,
+        "wall_s": 293.97,
+        "val_loss": 4.2121,
+        "val_ppl": 67.5
+      },
+      {
+        "step": 1000,
+        "tokens": 131072000,
+        "wall_s": 323.66,
+        "val_loss": 4.1528,
+        "val_ppl": 63.61
+      },
+      {
+        "step": 1100,
+        "tokens": 144179200,
+        "wall_s": 353.33,
+        "val_loss": 4.1125,
+        "val_ppl": 61.1
+      },
+      {
+        "step": 1200,
+        "tokens": 157286400,
+        "wall_s": 383.05,
+        "val_loss": 4.0867,
+        "val_ppl": 59.55
+      }
+    ]
+  },
+  {
+    "tag": "main_AdamW_8bit_s102",
+    "mode": "AdamW_8bit",
+    "lr": 0.001,
+    "aux_lr": 0.003,
+    "seed": 102,
+    "bf16_weights": false,
+    "n_params": 124373760,
+    "gpu": "NVIDIA H100 80GB HBM3",
+    "tokens_per_step": 131072,
+    "total_tokens": 157286400,
+    "state_pct_fp32": 50.78,
+    "peak_vram_mb": 21555.6,
+    "compile_s": 8.1,
+    "total_s": 371.0,
+    "tok_per_s": 433340.0,
+    "final_val_loss": 4.0813,
+    "final_val_ppl": 59.22,
+    "curve": [
+      {
+        "step": 0,
+        "tokens": 0,
+        "wall_s": 0.0,
+        "val_loss": 11.0231,
+        "val_ppl": 61271.8
+      },
+      {
+        "step": 100,
+        "tokens": 13107200,
+        "wall_s": 37.52,
+        "val_loss": 6.4741,
+        "val_ppl": 648.16
+      },
+      {
+        "step": 200,
+        "tokens": 26214400,
+        "wall_s": 67.74,
+        "val_loss": 5.8966,
+        "val_ppl": 363.81
+      },
+      {
+        "step": 300,
+        "tokens": 39321600,
+        "wall_s": 98.09,
+        "val_loss": 5.4796,
+        "val_ppl": 239.75
+      },
+      {
+        "step": 400,
+        "tokens": 52428800,
+        "wall_s": 128.45,
+        "val_loss": 5.1067,
+        "val_ppl": 165.12
+      },
+      {
+        "step": 500,
+        "tokens": 65536000,
+        "wall_s": 158.79,
+        "val_loss": 4.8188,
+        "val_ppl": 123.82
+      },
+      {
+        "step": 600,
+        "tokens": 78643200,
+        "wall_s": 189.04,
+        "val_loss": 4.5836,
+        "val_ppl": 97.86
+      },
+      {
+        "step": 700,
+        "tokens": 91750400,
+        "wall_s": 219.28,
+        "val_loss": 4.4101,
+        "val_ppl": 82.28
+      },
+      {
+        "step": 800,
+        "tokens": 104857600,
+        "wall_s": 249.57,
+        "val_loss": 4.2896,
+        "val_ppl": 72.94
+      },
+      {
+        "step": 900,
+        "tokens": 117964800,
+        "wall_s": 279.79,
+        "val_loss": 4.2065,
+        "val_ppl": 67.12
+      },
+      {
+        "step": 1000,
+        "tokens": 131072000,
+        "wall_s": 310.04,
+        "val_loss": 4.1481,
+        "val_ppl": 63.31
+      },
+      {
+        "step": 1100,
+        "tokens": 144179200,
+        "wall_s": 340.3,
+        "val_loss": 4.1075,
+        "val_ppl": 60.79
+      },
+      {
+        "step": 1200,
+        "tokens": 157286400,
+        "wall_s": 370.56,
+        "val_loss": 4.0813,
+        "val_ppl": 59.22
+      }
+    ]
+  },
+  {
+    "tag": "main_Muon_Keller_s102",
+    "mode": "Muon_Keller",
+    "lr": 0.06,
+    "aux_lr": 0.003,
+    "seed": 102,
+    "bf16_weights": false,
+    "n_params": 124373760,
+    "gpu": "NVIDIA H100 80GB HBM3",
+    "tokens_per_step": 131072,
+    "total_tokens": 157286400,
+    "state_pct_fp32": 97.57,
+    "peak_vram_mb": 21783.4,
+    "compile_s": 7.1,
+    "total_s": 390.6,
+    "tok_per_s": 410137.0,
+    "final_val_loss": 3.7303,
+    "final_val_ppl": 41.69,
+    "curve": [
+      {
+        "step": 0,
+        "tokens": 0,
+        "wall_s": 0.0,
+        "val_loss": 11.0231,
+        "val_ppl": 61271.8
+      },
+      {
+        "step": 100,
+        "tokens": 13107200,
+        "wall_s": 38.12,
+        "val_loss": 5.9184,
+        "val_ppl": 371.82
+      },
+      {
+        "step": 200,
+        "tokens": 26214400,
+        "wall_s": 70.16,
+        "val_loss": 5.1592,
+        "val_ppl": 174.02
+      },
+      {
+        "step": 300,
+        "tokens": 39321600,
+        "wall_s": 102.11,
+        "val_loss": 4.6913,
+        "val_ppl": 109.0
+      },
+      {
+        "step": 400,
+        "tokens": 52428800,
+        "wall_s": 134.07,
+        "val_loss": 4.473,
+        "val_ppl": 87.62
+      },
+      {
+        "step": 500,
+        "tokens": 65536000,
+        "wall_s": 166.02,
+        "val_loss": 4.3261,
+        "val_ppl": 75.65
+      },
+      {
+        "step": 600,
+        "tokens": 78643200,
+        "wall_s": 198.03,
+        "val_loss": 4.2063,
+        "val_ppl": 67.11
+      },
+      {
+        "step": 700,
+        "tokens": 91750400,
+        "wall_s": 230.02,
+        "val_loss": 4.0965,
+        "val_ppl": 60.13
+      },
+      {
+        "step": 800,
+        "tokens": 104857600,
+        "wall_s": 262.01,
+        "val_loss": 3.9936,
+        "val_ppl": 54.25
+      },
+      {
+        "step": 900,
+        "tokens": 117964800,
+        "wall_s": 294.07,
+        "val_loss": 3.9043,
+        "val_ppl": 49.62
+      },
+      {
+        "step": 1000,
+        "tokens": 131072000,
+        "wall_s": 326.16,
+        "val_loss": 3.8292,
+        "val_ppl": 46.03
+      },
+      {
+        "step": 1100,
+        "tokens": 144179200,
+        "wall_s": 358.2,
+        "val_loss": 3.7688,
+        "val_ppl": 43.33
+      },
+      {
+        "step": 1200,
+        "tokens": 157286400,
+        "wall_s": 390.13,
+        "val_loss": 3.7303,
+        "val_ppl": 41.69
+      }
+    ]
+  },
+  {
+    "tag": "main_Muon_Moonlight_s102",
+    "mode": "Muon_Moonlight",
+    "lr": 0.005,
+    "aux_lr": 0.003,
+    "seed": 102,
+    "bf16_weights": false,
+    "n_params": 124373760,
+    "gpu": "NVIDIA H100 80GB HBM3",
+    "tokens_per_step": 131072,
+    "total_tokens": 157286400,
+    "state_pct_fp32": 97.57,
+    "peak_vram_mb": 21786.3,
+    "compile_s": 6.4,
+    "total_s": 392.9,
+    "tok_per_s": 406871.0,
+    "final_val_loss": 3.7421,
+    "final_val_ppl": 42.19,
+    "curve": [
+      {
+        "step": 0,
+        "tokens": 0,
+        "wall_s": 0.0,
+        "val_loss": 11.0231,
+        "val_ppl": 61271.8
+      },
+      {
+        "step": 100,
+        "tokens": 13107200,
+        "wall_s": 37.65,
+        "val_loss": 5.8668,
+        "val_ppl": 353.12
+      },
+      {
+        "step": 200,
+        "tokens": 26214400,
+        "wall_s": 69.83,
+        "val_loss": 5.1072,
+        "val_ppl": 165.21
+      },
+      {
+        "step": 300,
+        "tokens": 39321600,
+        "wall_s": 101.95,
+        "val_loss": 4.6552,
+        "val_ppl": 105.13
+      },
+      {
+        "step": 400,
+        "tokens": 52428800,
+        "wall_s": 134.04,
+        "val_loss": 4.4062,
+        "val_ppl": 81.95
+      },
+      {
+        "step": 500,
+        "tokens": 65536000,
+        "wall_s": 166.37,
+        "val_loss": 4.2403,
+        "val_ppl": 69.43
+      },
+      {
+        "step": 600,
+        "tokens": 78643200,
+        "wall_s": 198.68,
+        "val_loss": 4.1065,
+        "val_ppl": 60.73
+      },
+      {
+        "step": 700,
+        "tokens": 91750400,
+        "wall_s": 230.87,
+        "val_loss": 4.0032,
+        "val_ppl": 54.77
+      },
+      {
+        "step": 800,
+        "tokens": 104857600,
+        "wall_s": 263.03,
+        "val_loss": 3.9191,
+        "val_ppl": 50.35
+      },
+      {
+        "step": 900,
+        "tokens": 117964800,
+        "wall_s": 295.4,
+        "val_loss": 3.8526,
+        "val_ppl": 47.11
+      },
+      {
+        "step": 1000,
+        "tokens": 131072000,
+        "wall_s": 327.57,
+        "val_loss": 3.802,
+        "val_ppl": 44.79
+      },
+      {
+        "step": 1100,
+        "tokens": 144179200,
+        "wall_s": 359.79,
+        "val_loss": 3.765,
+        "val_ppl": 43.16
+      },
+      {
+        "step": 1200,
+        "tokens": 157286400,
+        "wall_s": 392.44,
+        "val_loss": 3.7421,
+        "val_ppl": 42.19
+      }
+    ]
+  },
+  {
+    "tag": "main_Muon_8bit_s102",
+    "mode": "Muon_8bit",
+    "lr": 0.005,
+    "aux_lr": 0.003,
+    "seed": 102,
+    "bf16_weights": false,
+    "n_params": 124373760,
+    "gpu": "NVIDIA H100 80GB HBM3",
+    "tokens_per_step": 131072,
+    "total_tokens": 157286400,
+    "state_pct_fp32": 80.56,
+    "peak_vram_mb": 21699.0,
+    "compile_s": 7.6,
+    "total_s": 398.1,
+    "tok_per_s": 402860.0,
+    "final_val_loss": 3.7423,
+    "final_val_ppl": 42.19,
+    "curve": [
+      {
+        "step": 0,
+        "tokens": 0,
+        "wall_s": 0.0,
+        "val_loss": 11.0231,
+        "val_ppl": 61271.8
+      },
+      {
+        "step": 100,
+        "tokens": 13107200,
+        "wall_s": 39.74,
+        "val_loss": 5.8711,
+        "val_ppl": 354.62
+      },
+      {
+        "step": 200,
+        "tokens": 26214400,
+        "wall_s": 72.82,
+        "val_loss": 5.1149,
+        "val_ppl": 166.49
+      },
+      {
+        "step": 300,
+        "tokens": 39321600,
+        "wall_s": 105.55,
+        "val_loss": 4.6559,
+        "val_ppl": 105.2
+      },
+      {
+        "step": 400,
+        "tokens": 52428800,
+        "wall_s": 138.3,
+        "val_loss": 4.3961,
+        "val_ppl": 81.13
+      },
+      {
+        "step": 500,
+        "tokens": 65536000,
+        "wall_s": 170.88,
+        "val_loss": 4.2347,
+        "val_ppl": 69.04
+      },
+      {
+        "step": 600,
+        "tokens": 78643200,
+        "wall_s": 203.46,
+        "val_loss": 4.1016,
+        "val_ppl": 60.44
+      },
+      {
+        "step": 700,
+        "tokens": 91750400,
+        "wall_s": 235.85,
+        "val_loss": 4.0007,
+        "val_ppl": 54.64
+      },
+      {
+        "step": 800,
+        "tokens": 104857600,
+        "wall_s": 268.23,
+        "val_loss": 3.9195,
+        "val_ppl": 50.37
+      },
+      {
+        "step": 900,
+        "tokens": 117964800,
+        "wall_s": 300.56,
+        "val_loss": 3.853,
+        "val_ppl": 47.13
+      },
+      {
+        "step": 1000,
+        "tokens": 131072000,
+        "wall_s": 332.91,
+        "val_loss": 3.8019,
+        "val_ppl": 44.79
+      },
+      {
+        "step": 1100,
+        "tokens": 144179200,
+        "wall_s": 365.27,
+        "val_loss": 3.7648,
+        "val_ppl": 43.16
+      },
+      {
+        "step": 1200,
+        "tokens": 157286400,
+        "wall_s": 397.59,
+        "val_loss": 3.7423,
+        "val_ppl": 42.19
+      }
+    ]
+  },
+  {
+    "tag": "main_MuonQ4_s102",
+    "mode": "MuonQ4",
+    "lr": 0.015,
+    "aux_lr": 0.003,
+    "seed": 102,
+    "bf16_weights": false,
+    "n_params": 124373760,
+    "gpu": "NVIDIA H100 80GB HBM3",
+    "tokens_per_step": 131072,
+    "total_tokens": 157286400,
+    "state_pct_fp32": 72.83,
+    "peak_vram_mb": 21670.1,
+    "compile_s": 7.2,
+    "total_s": 497.2,
+    "tok_per_s": 320981.0,
+    "final_val_loss": 3.8549,
+    "final_val_ppl": 47.22,
+    "curve": [
+      {
+        "step": 0,
+        "tokens": 0,
+        "wall_s": 0.0,
+        "val_loss": 11.0231,
+        "val_ppl": 61271.8
+      },
+      {
+        "step": 100,
+        "tokens": 13107200,
+        "wall_s": 47.41,
+        "val_loss": 6.0326,
+        "val_ppl": 416.78
+      },
+      {
+        "step": 200,
+        "tokens": 26214400,
+        "wall_s": 88.54,
+        "val_loss": 5.2742,
+        "val_ppl": 195.24
+      },
+      {
+        "step": 300,
+        "tokens": 39321600,
+        "wall_s": 129.68,
+        "val_loss": 4.8473,
+        "val_ppl": 127.39
+      },
+      {
+        "step": 400,
+        "tokens": 52428800,
+        "wall_s": 170.81,
+        "val_loss": 4.6006,
+        "val_ppl": 99.54
+      },
+      {
+        "step": 500,
+        "tokens": 65536000,
+        "wall_s": 211.94,
+        "val_loss": 4.417,
+        "val_ppl": 82.85
+      },
+      {
+        "step": 600,
+        "tokens": 78643200,
+        "wall_s": 252.89,
+        "val_loss": 4.2659,
+        "val_ppl": 71.23
+      },
+      {
+        "step": 700,
+        "tokens": 91750400,
+        "wall_s": 293.45,
+        "val_loss": 4.1518,
+        "val_ppl": 63.55
+      },
+      {
+        "step": 800,
+        "tokens": 104857600,
+        "wall_s": 334.05,
+        "val_loss": 4.0515,
+        "val_ppl": 57.48
+      },
+      {
+        "step": 900,
+        "tokens": 117964800,
+        "wall_s": 374.94,
+        "val_loss": 3.9755,
+        "val_ppl": 53.28
+      },
+      {
+        "step": 1000,
+        "tokens": 131072000,
+        "wall_s": 415.56,
+        "val_loss": 3.9186,
+        "val_ppl": 50.33
+      },
+      {
+        "step": 1100,
+        "tokens": 144179200,
+        "wall_s": 456.17,
+        "val_loss": 3.879,
+        "val_ppl": 48.37
+      },
+      {
+        "step": 1200,
+        "tokens": 157286400,
+        "wall_s": 496.74,
+        "val_loss": 3.8549,
+        "val_ppl": 47.22
+      }
+    ]
+  },
+  {
+    "tag": "main_AlignTrust_Int8_Rel_s102",
+    "mode": "AlignTrust_Int8_Rel",
+    "lr": 0.03,
+    "aux_lr": 0.003,
+    "seed": 102,
+    "bf16_weights": false,
+    "n_params": 124373760,
+    "gpu": "NVIDIA H100 80GB HBM3",
+    "tokens_per_step": 131072,
+    "total_tokens": 157286400,
+    "state_pct_fp32": 25.16,
+    "peak_vram_mb": 21437.5,
+    "compile_s": 9.0,
+    "total_s": 485.4,
+    "tok_per_s": 330126.0,
+    "final_val_loss": 3.718,
+    "final_val_ppl": 41.18,
+    "curve": [
+      {
+        "step": 0,
+        "tokens": 0,
+        "wall_s": 0.0,
+        "val_loss": 11.0231,
+        "val_ppl": 61271.8
+      },
+      {
+        "step": 100,
+        "tokens": 13107200,
+        "wall_s": 47.65,
+        "val_loss": 5.9304,
+        "val_ppl": 376.31
+      },
+      {
+        "step": 200,
+        "tokens": 26214400,
+        "wall_s": 87.52,
+        "val_loss": 5.1383,
+        "val_ppl": 170.43
+      },
+      {
+        "step": 300,
+        "tokens": 39321600,
+        "wall_s": 127.32,
+        "val_loss": 4.6511,
+        "val_ppl": 104.7
+      },
+      {
+        "step": 400,
+        "tokens": 52428800,
+        "wall_s": 166.8,
+        "val_loss": 4.4505,
+        "val_ppl": 85.67
+      },
+      {
+        "step": 500,
+        "tokens": 65536000,
+        "wall_s": 206.96,
+        "val_loss": 4.3101,
+        "val_ppl": 74.44
+      },
+      {
+        "step": 600,
+        "tokens": 78643200,
+        "wall_s": 246.64,
+        "val_loss": 4.1948,
+        "val_ppl": 66.34
+      },
+      {
+        "step": 700,
+        "tokens": 91750400,
+        "wall_s": 286.62,
+        "val_loss": 4.0774,
+        "val_ppl": 58.99
+      },
+      {
+        "step": 800,
+        "tokens": 104857600,
+        "wall_s": 326.28,
+        "val_loss": 3.9697,
+        "val_ppl": 52.97
+      },
+      {
+        "step": 900,
+        "tokens": 117964800,
+        "wall_s": 365.96,
+        "val_loss": 3.8785,
+        "val_ppl": 48.35
+      },
+      {
+        "step": 1000,
+        "tokens": 131072000,
+        "wall_s": 405.57,
+        "val_loss": 3.8048,
+        "val_ppl": 44.92
+      },
+      {
+        "step": 1100,
+        "tokens": 144179200,
+        "wall_s": 445.25,
+        "val_loss": 3.7512,
+        "val_ppl": 42.57
+      },
+      {
+        "step": 1200,
+        "tokens": 157286400,
+        "wall_s": 484.96,
+        "val_loss": 3.718,
+        "val_ppl": 41.18
+      }
+    ]
+  },
+  {
+    "tag": "main_AdamW_FP32_s103",
+    "mode": "AdamW_FP32",
+    "lr": 0.001,
+    "aux_lr": 0.003,
+    "seed": 103,
+    "bf16_weights": false,
+    "n_params": 124373760,
+    "gpu": "NVIDIA H100 80GB HBM3",
+    "tokens_per_step": 131072,
+    "total_tokens": 157286400,
+    "state_pct_fp32": 200.0,
+    "peak_vram_mb": 22275.2,
+    "compile_s": 7.1,
+    "total_s": 370.1,
+    "tok_per_s": 433210.0,
+    "final_val_loss": 4.0766,
+    "final_val_ppl": 58.94,
+    "curve": [
+      {
+        "step": 0,
+        "tokens": 0,
+        "wall_s": 0.0,
+        "val_loss": 10.9936,
+        "val_ppl": 59492.83
+      },
+      {
+        "step": 100,
+        "tokens": 13107200,
+        "wall_s": 36.4,
+        "val_loss": 6.4547,
+        "val_ppl": 635.7
+      },
+      {
+        "step": 200,
+        "tokens": 26214400,
+        "wall_s": 66.69,
+        "val_loss": 5.9174,
+        "val_ppl": 371.45
+      },
+      {
+        "step": 300,
+        "tokens": 39321600,
+        "wall_s": 97.0,
+        "val_loss": 5.4858,
+        "val_ppl": 241.24
+      },
+      {
+        "step": 400,
+        "tokens": 52428800,
+        "wall_s": 127.28,
+        "val_loss": 5.0984,
+        "val_ppl": 163.76
+      },
+      {
+        "step": 500,
+        "tokens": 65536000,
+        "wall_s": 157.55,
+        "val_loss": 4.8093,
+        "val_ppl": 122.64
+      },
+      {
+        "step": 600,
+        "tokens": 78643200,
+        "wall_s": 187.86,
+        "val_loss": 4.572,
+        "val_ppl": 96.73
+      },
+      {
+        "step": 700,
+        "tokens": 91750400,
+        "wall_s": 218.18,
+        "val_loss": 4.4005,
+        "val_ppl": 81.49
+      },
+      {
+        "step": 800,
+        "tokens": 104857600,
+        "wall_s": 248.51,
+        "val_loss": 4.2814,
+        "val_ppl": 72.34
+      },
+      {
+        "step": 900,
+        "tokens": 117964800,
+        "wall_s": 278.82,
+        "val_loss": 4.2023,
+        "val_ppl": 66.84
+      },
+      {
+        "step": 1000,
+        "tokens": 131072000,
+        "wall_s": 309.13,
+        "val_loss": 4.1421,
+        "val_ppl": 62.93
+      },
+      {
+        "step": 1100,
+        "tokens": 144179200,
+        "wall_s": 339.42,
+        "val_loss": 4.1032,
+        "val_ppl": 60.54
+      },
+      {
+        "step": 1200,
+        "tokens": 157286400,
+        "wall_s": 369.66,
+        "val_loss": 4.0766,
+        "val_ppl": 58.94
+      }
+    ]
+  },
+  {
+    "tag": "main_AdamW_8bit_s103",
+    "mode": "AdamW_8bit",
+    "lr": 0.001,
+    "aux_lr": 0.003,
+    "seed": 103,
+    "bf16_weights": false,
+    "n_params": 124373760,
+    "gpu": "NVIDIA H100 80GB HBM3",
+    "tokens_per_step": 131072,
+    "total_tokens": 157286400,
+    "state_pct_fp32": 50.78,
+    "peak_vram_mb": 21558.4,
+    "compile_s": 9.1,
+    "total_s": 390.0,
+    "tok_per_s": 412913.0,
+    "final_val_loss": 4.0821,
+    "final_val_ppl": 59.27,
+    "curve": [
+      {
+        "step": 0,
+        "tokens": 0,
+        "wall_s": 0.0,
+        "val_loss": 10.9936,
+        "val_ppl": 59492.83
+      },
+      {
+        "step": 100,
+        "tokens": 13107200,
+        "wall_s": 39.83,
+        "val_loss": 6.4459,
+        "val_ppl": 630.11
+      },
+      {
+        "step": 200,
+        "tokens": 26214400,
+        "wall_s": 71.56,
+        "val_loss": 5.9107,
+        "val_ppl": 368.95
+      },
+      {
+        "step": 300,
+        "tokens": 39321600,
+        "wall_s": 103.35,
+        "val_loss": 5.4762,
+        "val_ppl": 238.94
+      },
+      {
+        "step": 400,
+        "tokens": 52428800,
+        "wall_s": 135.14,
+        "val_loss": 5.0956,
+        "val_ppl": 163.3
+      },
+      {
+        "step": 500,
+        "tokens": 65536000,
+        "wall_s": 166.95,
+        "val_loss": 4.8089,
+        "val_ppl": 122.59
+      },
+      {
+        "step": 600,
+        "tokens": 78643200,
+        "wall_s": 198.86,
+        "val_loss": 4.5792,
+        "val_ppl": 97.44
+      },
+      {
+        "step": 700,
+        "tokens": 91750400,
+        "wall_s": 230.75,
+        "val_loss": 4.4075,
+        "val_ppl": 82.07
+      },
+      {
+        "step": 800,
+        "tokens": 104857600,
+        "wall_s": 262.45,
+        "val_loss": 4.2884,
+        "val_ppl": 72.85
+      },
+      {
+        "step": 900,
+        "tokens": 117964800,
+        "wall_s": 294.29,
+        "val_loss": 4.2058,
+        "val_ppl": 67.07
+      },
+      {
+        "step": 1000,
+        "tokens": 131072000,
+        "wall_s": 326.08,
+        "val_loss": 4.1473,
+        "val_ppl": 63.26
+      },
+      {
+        "step": 1100,
+        "tokens": 144179200,
+        "wall_s": 357.79,
+        "val_loss": 4.1083,
+        "val_ppl": 60.84
+      },
+      {
+        "step": 1200,
+        "tokens": 157286400,
+        "wall_s": 389.54,
+        "val_loss": 4.0821,
+        "val_ppl": 59.27
+      }
+    ]
+  },
+  {
+    "tag": "main_Muon_Keller_s103",
+    "mode": "Muon_Keller",
+    "lr": 0.06,
+    "aux_lr": 0.003,
+    "seed": 103,
+    "bf16_weights": false,
+    "n_params": 124373760,
+    "gpu": "NVIDIA H100 80GB HBM3",
+    "tokens_per_step": 131072,
+    "total_tokens": 157286400,
+    "state_pct_fp32": 97.57,
+    "peak_vram_mb": 21783.4,
+    "compile_s": 7.1,
+    "total_s": 386.4,
+    "tok_per_s": 414772.0,
+    "final_val_loss": 3.7289,
+    "final_val_ppl": 41.63,
+    "curve": [
+      {
+        "step": 0,
+        "tokens": 0,
+        "wall_s": 0.0,
+        "val_loss": 10.9936,
+        "val_ppl": 59492.83
+      },
+      {
+        "step": 100,
+        "tokens": 13107200,
+        "wall_s": 37.86,
+        "val_loss": 5.914,
+        "val_ppl": 370.18
+      },
+      {
+        "step": 200,
+        "tokens": 26214400,
+        "wall_s": 69.41,
+        "val_loss": 5.1489,
+        "val_ppl": 172.25
+      },
+      {
+        "step": 300,
+        "tokens": 39321600,
+        "wall_s": 101.02,
+        "val_loss": 4.7022,
+        "val_ppl": 110.19
+      },
+      {
+        "step": 400,
+        "tokens": 52428800,
+        "wall_s": 132.66,
+        "val_loss": 4.4646,
+        "val_ppl": 86.89
+      },
+      {
+        "step": 500,
+        "tokens": 65536000,
+        "wall_s": 164.16,
+        "val_loss": 4.3178,
+        "val_ppl": 75.03
+      },
+      {
+        "step": 600,
+        "tokens": 78643200,
+        "wall_s": 195.7,
+        "val_loss": 4.2033,
+        "val_ppl": 66.91
+      },
+      {
+        "step": 700,
+        "tokens": 91750400,
+        "wall_s": 227.35,
+        "val_loss": 4.0921,
+        "val_ppl": 59.86
+      },
+      {
+        "step": 800,
+        "tokens": 104857600,
+        "wall_s": 259.02,
+        "val_loss": 3.996,
+        "val_ppl": 54.38
+      },
+      {
+        "step": 900,
+        "tokens": 117964800,
+        "wall_s": 290.69,
+        "val_loss": 3.9036,
+        "val_ppl": 49.58
+      },
+      {
+        "step": 1000,
+        "tokens": 131072000,
+        "wall_s": 322.37,
+        "val_loss": 3.8273,
+        "val_ppl": 45.94
+      },
+      {
+        "step": 1100,
+        "tokens": 144179200,
+        "wall_s": 354.09,
+        "val_loss": 3.7677,
+        "val_ppl": 43.28
+      },
+      {
+        "step": 1200,
+        "tokens": 157286400,
+        "wall_s": 385.88,
+        "val_loss": 3.7289,
+        "val_ppl": 41.63
+      }
+    ]
+  },
+  {
+    "tag": "main_Muon_Moonlight_s103",
+    "mode": "Muon_Moonlight",
+    "lr": 0.005,
+    "aux_lr": 0.003,
+    "seed": 103,
+    "bf16_weights": false,
+    "n_params": 124373760,
+    "gpu": "NVIDIA H100 80GB HBM3",
+    "tokens_per_step": 131072,
+    "total_tokens": 157286400,
+    "state_pct_fp32": 97.57,
+    "peak_vram_mb": 21783.4,
+    "compile_s": 7.8,
+    "total_s": 391.1,
+    "tok_per_s": 410417.0,
+    "final_val_loss": 3.7446,
+    "final_val_ppl": 42.29,
+    "curve": [
+      {
+        "step": 0,
+        "tokens": 0,
+        "wall_s": 0.0,
+        "val_loss": 10.9936,
+        "val_ppl": 59492.83
+      },
+      {
+        "step": 100,
+        "tokens": 13107200,
+        "wall_s": 38.8,
+        "val_loss": 5.8715,
+        "val_ppl": 354.78
+      },
+      {
+        "step": 200,
+        "tokens": 26214400,
+        "wall_s": 70.73,
+        "val_loss": 5.1146,
+        "val_ppl": 166.43
+      },
+      {
+        "step": 300,
+        "tokens": 39321600,
+        "wall_s": 102.56,
+        "val_loss": 4.6509,
+        "val_ppl": 104.68
+      },
+      {
+        "step": 400,
+        "tokens": 52428800,
+        "wall_s": 134.4,
+        "val_loss": 4.3983,
+        "val_ppl": 81.31
+      },
+      {
+        "step": 500,
+        "tokens": 65536000,
+        "wall_s": 166.18,
+        "val_loss": 4.2355,
+        "val_ppl": 69.09
+      },
+      {
+        "step": 600,
+        "tokens": 78643200,
+        "wall_s": 198.0,
+        "val_loss": 4.1101,
+        "val_ppl": 60.95
+      },
+      {
+        "step": 700,
+        "tokens": 91750400,
+        "wall_s": 229.87,
+        "val_loss": 4.0108,
+        "val_ppl": 55.19
+      },
+      {
+        "step": 800,
+        "tokens": 104857600,
+        "wall_s": 261.99,
+        "val_loss": 3.9245,
+        "val_ppl": 50.63
+      },
+      {
+        "step": 900,
+        "tokens": 117964800,
+        "wall_s": 294.19,
+        "val_loss": 3.8572,
+        "val_ppl": 47.33
+      },
+      {
+        "step": 1000,
+        "tokens": 131072000,
+        "wall_s": 326.36,
+        "val_loss": 3.8048,
+        "val_ppl": 44.92
+      },
+      {
+        "step": 1100,
+        "tokens": 144179200,
+        "wall_s": 358.49,
+        "val_loss": 3.7687,
+        "val_ppl": 43.32
+      },
+      {
+        "step": 1200,
+        "tokens": 157286400,
+        "wall_s": 390.57,
+        "val_loss": 3.7446,
+        "val_ppl": 42.29
+      }
+    ]
+  },
+  {
+    "tag": "main_Muon_8bit_s103",
+    "mode": "Muon_8bit",
+    "lr": 0.005,
+    "aux_lr": 0.003,
+    "seed": 103,
+    "bf16_weights": false,
+    "n_params": 124373760,
+    "gpu": "NVIDIA H100 80GB HBM3",
+    "tokens_per_step": 131072,
+    "total_tokens": 157286400,
+    "state_pct_fp32": 80.56,
+    "peak_vram_mb": 21703.8,
+    "compile_s": 7.6,
+    "total_s": 406.7,
+    "tok_per_s": 394118.0,
+    "final_val_loss": 3.7456,
+    "final_val_ppl": 42.34,
+    "curve": [
+      {
+        "step": 0,
+        "tokens": 0,
+        "wall_s": 0.0,
+        "val_loss": 10.9936,
+        "val_ppl": 59492.83
+      },
+      {
+        "step": 100,
+        "tokens": 13107200,
+        "wall_s": 39.96,
+        "val_loss": 5.8613,
+        "val_ppl": 351.17
+      },
+      {
+        "step": 200,
+        "tokens": 26214400,
+        "wall_s": 73.12,
+        "val_loss": 5.1139,
+        "val_ppl": 166.32
+      },
+      {
+        "step": 300,
+        "tokens": 39321600,
+        "wall_s": 106.33,
+        "val_loss": 4.6625,
+        "val_ppl": 105.9
+      },
+      {
+        "step": 400,
+        "tokens": 52428800,
+        "wall_s": 139.59,
+        "val_loss": 4.4007,
+        "val_ppl": 81.51
+      },
+      {
+        "step": 500,
+        "tokens": 65536000,
+        "wall_s": 172.95,
+        "val_loss": 4.2395,
+        "val_ppl": 69.38
+      },
+      {
+        "step": 600,
+        "tokens": 78643200,
+        "wall_s": 206.21,
+        "val_loss": 4.1093,
+        "val_ppl": 60.91
+      },
+      {
+        "step": 700,
+        "tokens": 91750400,
+        "wall_s": 239.5,
+        "val_loss": 4.0081,
+        "val_ppl": 55.04
+      },
+      {
+        "step": 800,
+        "tokens": 104857600,
+        "wall_s": 272.74,
+        "val_loss": 3.9247,
+        "val_ppl": 50.64
+      },
+      {
+        "step": 900,
+        "tokens": 117964800,
+        "wall_s": 306.0,
+        "val_loss": 3.8561,
+        "val_ppl": 47.28
+      },
+      {
+        "step": 1000,
+        "tokens": 131072000,
+        "wall_s": 339.39,
+        "val_loss": 3.8049,
+        "val_ppl": 44.92
+      },
+      {
+        "step": 1100,
+        "tokens": 144179200,
+        "wall_s": 372.93,
+        "val_loss": 3.7697,
+        "val_ppl": 43.37
+      },
+      {
+        "step": 1200,
+        "tokens": 157286400,
+        "wall_s": 406.18,
+        "val_loss": 3.7456,
+        "val_ppl": 42.34
+      }
+    ]
+  },
+  {
+    "tag": "main_MuonQ4_s103",
+    "mode": "MuonQ4",
+    "lr": 0.015,
+    "aux_lr": 0.003,
+    "seed": 103,
+    "bf16_weights": false,
+    "n_params": 124373760,
+    "gpu": "NVIDIA H100 80GB HBM3",
+    "tokens_per_step": 131072,
+    "total_tokens": 157286400,
+    "state_pct_fp32": 72.83,
+    "peak_vram_mb": 21662.9,
+    "compile_s": 6.6,
+    "total_s": 501.0,
+    "tok_per_s": 318119.0,
+    "final_val_loss": 3.8545,
+    "final_val_ppl": 47.21,
+    "curve": [
+      {
+        "step": 0,
+        "tokens": 0,
+        "wall_s": 0.0,
+        "val_loss": 10.9936,
+        "val_ppl": 59492.83
+      },
+      {
+        "step": 100,
+        "tokens": 13107200,
+        "wall_s": 46.6,
+        "val_loss": 5.9846,
+        "val_ppl": 397.25
+      },
+      {
+        "step": 200,
+        "tokens": 26214400,
+        "wall_s": 87.81,
+        "val_loss": 5.257,
+        "val_ppl": 191.91
+      },
+      {
+        "step": 300,
+        "tokens": 39321600,
+        "wall_s": 128.72,
+        "val_loss": 4.8543,
+        "val_ppl": 128.29
+      },
+      {
+        "step": 400,
+        "tokens": 52428800,
+        "wall_s": 170.26,
+        "val_loss": 4.5962,
+        "val_ppl": 99.11
+      },
+      {
+        "step": 500,
+        "tokens": 65536000,
+        "wall_s": 211.34,
+        "val_loss": 4.4155,
+        "val_ppl": 82.73
+      },
+      {
+        "step": 600,
+        "tokens": 78643200,
+        "wall_s": 252.28,
+        "val_loss": 4.2738,
+        "val_ppl": 71.79
+      },
+      {
+        "step": 700,
+        "tokens": 91750400,
+        "wall_s": 293.84,
+        "val_loss": 4.1555,
+        "val_ppl": 63.78
+      },
+      {
+        "step": 800,
+        "tokens": 104857600,
+        "wall_s": 335.31,
+        "val_loss": 4.0526,
+        "val_ppl": 57.55
+      },
+      {
+        "step": 900,
+        "tokens": 117964800,
+        "wall_s": 376.51,
+        "val_loss": 3.9757,
+        "val_ppl": 53.29
+      },
+      {
+        "step": 1000,
+        "tokens": 131072000,
+        "wall_s": 418.02,
+        "val_loss": 3.9172,
+        "val_ppl": 50.26
+      },
+      {
+        "step": 1100,
+        "tokens": 144179200,
+        "wall_s": 459.39,
+        "val_loss": 3.878,
+        "val_ppl": 48.33
+      },
+      {
+        "step": 1200,
+        "tokens": 157286400,
+        "wall_s": 500.57,
+        "val_loss": 3.8545,
+        "val_ppl": 47.21
+      }
+    ]
+  },
+  {
+    "tag": "main_AlignTrust_Int8_Rel_s103",
+    "mode": "AlignTrust_Int8_Rel",
+    "lr": 0.03,
+    "aux_lr": 0.003,
+    "seed": 103,
+    "bf16_weights": false,
+    "n_params": 124373760,
+    "gpu": "NVIDIA H100 80GB HBM3",
+    "tokens_per_step": 131072,
+    "total_tokens": 157286400,
+    "state_pct_fp32": 25.16,
+    "peak_vram_mb": 21438.2,
+    "compile_s": 6.6,
+    "total_s": 444.9,
+    "tok_per_s": 358842.0,
+    "final_val_loss": 3.7198,
+    "final_val_ppl": 41.25,
+    "curve": [
+      {
+        "step": 0,
+        "tokens": 0,
+        "wall_s": 0.0,
+        "val_loss": 10.9936,
+        "val_ppl": 59492.83
+      },
+      {
+        "step": 100,
+        "tokens": 13107200,
+        "wall_s": 42.34,
+        "val_loss": 5.9488,
+        "val_ppl": 383.28
+      },
+      {
+        "step": 200,
+        "tokens": 26214400,
+        "wall_s": 78.66,
+        "val_loss": 5.1295,
+        "val_ppl": 168.93
+      },
+      {
+        "step": 300,
+        "tokens": 39321600,
+        "wall_s": 115.32,
+        "val_loss": 4.665,
+        "val_ppl": 106.16
+      },
+      {
+        "step": 400,
+        "tokens": 52428800,
+        "wall_s": 151.79,
+        "val_loss": 4.465,
+        "val_ppl": 86.92
+      },
+      {
+        "step": 500,
+        "tokens": 65536000,
+        "wall_s": 188.21,
+        "val_loss": 4.3143,
+        "val_ppl": 74.76
+      },
+      {
+        "step": 600,
+        "tokens": 78643200,
+        "wall_s": 224.95,
+        "val_loss": 4.1968,
+        "val_ppl": 66.47
+      },
+      {
+        "step": 700,
+        "tokens": 91750400,
+        "wall_s": 261.73,
+        "val_loss": 4.0819,
+        "val_ppl": 59.26
+      },
+      {
+        "step": 800,
+        "tokens": 104857600,
+        "wall_s": 298.3,
+        "val_loss": 3.9755,
+        "val_ppl": 53.28
+      },
+      {
+        "step": 900,
+        "tokens": 117964800,
+        "wall_s": 334.91,
+        "val_loss": 3.8825,
+        "val_ppl": 48.55
+      },
+      {
+        "step": 1000,
+        "tokens": 131072000,
+        "wall_s": 371.43,
+        "val_loss": 3.8064,
+        "val_ppl": 44.99
+      },
+      {
+        "step": 1100,
+        "tokens": 144179200,
+        "wall_s": 407.92,
+        "val_loss": 3.7539,
+        "val_ppl": 42.69
+      },
+      {
+        "step": 1200,
+        "tokens": 157286400,
+        "wall_s": 444.41,
+        "val_loss": 3.7198,
+        "val_ppl": 41.25
+      }
+    ]
+  }
+]

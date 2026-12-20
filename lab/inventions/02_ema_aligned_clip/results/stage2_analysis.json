@@ -1,0 +1,217 @@
+{
+  "Arm1_Unclipped": {
+    "n": 8,
+    "zipf_mean": 3.01,
+    "param_common_mean": 1.0,
+    "param_rare_mean": 0.624,
+    "param_rare_2to6_mean": 0.6242,
+    "param_rare_ce_mean": 2.2338,
+    "mqar_rare_mean": 0.1318,
+    "shuffled_mean": 0.0337,
+    "step_clip_rate_mean": 0.0,
+    "alpha_mean": 1.0,
+    "CR_diff_mean": 0.0,
+    "CR_MLP_diff_mean": 0.0,
+    "spike_rate_mean": 0.0014
+  },
+  "Arm2_GlobalGC": {
+    "n": 8,
+    "zipf_mean": 3.0113,
+    "param_common_mean": 1.0,
+    "param_rare_mean": 0.6231,
+    "param_rare_2to6_mean": 0.6257,
+    "param_rare_ce_mean": 2.2588,
+    "mqar_rare_mean": 0.1309,
+    "shuffled_mean": 0.0298,
+    "step_clip_rate_mean": 0.221,
+    "alpha_mean": 0.9216,
+    "CR_diff_mean": 0.0156,
+    "CR_MLP_diff_mean": 0.0156,
+    "spike_rate_mean": 0.0023,
+    "vs_Unclipped_rare": {
+      "diff": -0.0009,
+      "ci95": [
+        -0.049,
+        0.0444
+      ],
+      "t_p": 0.9738,
+      "w_p": 0.9453,
+      "holm_p": 1.0
+    },
+    "vs_Unclipped_2to6": {
+      "diff": 0.0015,
+      "ci95": [
+        -0.0527,
+        0.0518
+      ],
+      "t_p": 0.9596,
+      "w_p": 1.0,
+      "holm_p": 1.0
+    },
+    "vs_GlobalGC_rare": {
+      "diff": 0.0,
+      "t_p": 1.0,
+      "w_p": 1.0
+    }
+  },
+  "Arm3_ZClip": {
+    "n": 8,
+    "zipf_mean": 3.0123,
+    "param_common_mean": 1.0,
+    "param_rare_mean": 0.6194,
+    "param_rare_2to6_mean": 0.6189,
+    "param_rare_ce_mean": 2.2509,
+    "mqar_rare_mean": 0.1235,
+    "shuffled_mean": 0.0317,
+    "step_clip_rate_mean": 0.1739,
+    "alpha_mean": 0.9653,
+    "CR_diff_mean": 0.25,
+    "CR_MLP_diff_mean": 0.25,
+    "spike_rate_mean": 0.0023,
+    "vs_Unclipped_rare": {
+      "diff": -0.0047,
+      "ci95": [
+        -0.018,
+        0.0072
+      ],
+      "t_p": 0.5156,
+      "w_p": 0.7422,
+      "holm_p": 1.0
+    },
+    "vs_Unclipped_2to6": {
+      "diff": -0.0053,
+      "ci95": [
+        -0.0207,
+        0.0084
+      ],
+      "t_p": 0.52,
+      "w_p": 0.6406,
+      "holm_p": 1.0
+    },
+    "vs_GlobalGC_rare": {
+      "diff": -0.0038,
+      "t_p": 0.8974,
+      "w_p": 1.0
+    }
+  },
+  "Arm4_AdaGC": {
+    "n": 8,
+    "zipf_mean": 3.0118,
+    "param_common_mean": 1.0,
+    "param_rare_mean": 0.6151,
+    "param_rare_2to6_mean": 0.6128,
+    "param_rare_ce_mean": 2.3611,
+    "mqar_rare_mean": 0.1333,
+    "shuffled_mean": 0.0322,
+    "step_clip_rate_mean": 0.6208,
+    "alpha_mean": 0.9855,
+    "CR_diff_mean": 0.0,
+    "CR_MLP_diff_mean": 0.0013,
+    "spike_rate_mean": 0.0019,
+    "vs_Unclipped_rare": {
+      "diff": -0.0089,
+      "ci95": [
+        -0.0471,
+        0.0285
+      ],
+      "t_p": 0.6771,
+      "w_p": 0.7422,
+      "holm_p": 1.0
+    },
+    "vs_Unclipped_2to6": {
+      "diff": -0.0113,
+      "ci95": [
+        -0.0543,
+        0.031
+      ],
+      "t_p": 0.6404,
+      "w_p": 0.7422,
+      "holm_p": 1.0
+    },
+    "vs_GlobalGC_rare": {
+      "diff": -0.008,
+      "t_p": 0.7809,
+      "w_p": 0.8438
+    }
+  },
+  "Arm5_StableAdamW": {
+    "n": 8,
+    "zipf_mean": 3.0125,
+    "param_common_mean": 1.0,
+    "param_rare_mean": 0.6039,
+    "param_rare_2to6_mean": 0.6041,
+    "param_rare_ce_mean": 2.3556,
+    "mqar_rare_mean": 0.1267,
+    "shuffled_mean": 0.0312,
+    "step_clip_rate_mean": 0.3733,
+    "alpha_mean": 0.9949,
+    "CR_diff_mean": 0.0,
+    "CR_MLP_diff_mean": 0.0059,
+    "spike_rate_mean": 0.0023,
+    "vs_Unclipped_rare": {
+      "diff": -0.0201,
+      "ci95": [
+        -0.0557,
+        0.0062
+      ],
+      "t_p": 0.2894,
+      "w_p": 0.4609,
+      "holm_p": 1.0
+    },
+    "vs_Unclipped_2to6": {
+      "diff": -0.02,
+      "ci95": [
+        -0.0584,
+        0.0085
+      ],
+      "t_p": 0.3263,
+      "w_p": 0.4609,
+      "holm_p": 1.0
+    },
+    "vs_GlobalGC_rare": {
+      "diff": -0.0192,
+      "t_p": 0.5244,
+      "w_p": 0.4609
+    }
+  },
+  "Arm8_EMA_Aligned_Clip": {
+    "n": 8,
+    "zipf_mean": 3.0046,
+    "param_common_mean": 1.0,
+    "param_rare_mean": 0.6931,
+    "param_rare_2to6_mean": 0.7032,
+    "param_rare_ce_mean": 2.017,
+    "mqar_rare_mean": 0.1497,
+    "shuffled_mean": 0.0325,
+    "step_clip_rate_mean": 0.0349,
+    "alpha_mean": 0.981,
+    "CR_diff_mean": 0.4688,
+    "CR_MLP_diff_mean": 0.4688,
+    "spike_rate_mean": 0.0007,
+    "vs_Unclipped_rare": {
+      "diff": 0.069,
+      "ci95": [
+        0.012,
+        0.1236
+      ],
+      "t_p": 0.058,
+      "w_p": 0.0781,
+      "holm_p": 0.2902
+    },
+    "vs_Unclipped_2to6": {
+      "diff": 0.0791,
+      "ci95": [
+        0.0138,
+        0.1411
+      ],
+      "t_p": 0.0567,
+      "w_p": 0.0781,
+      "holm_p": 0.2833
+    },
+    "vs_GlobalGC_rare": {
+      "diff": 0.0699,
+      "t_p": 0.0489,
+      "w_p": 0.1094
+    }
+  }
+}

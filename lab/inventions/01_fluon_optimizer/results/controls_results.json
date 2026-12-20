@@ -1,0 +1,110 @@
+[
+  {
+    "tag": "Static005_157M_s101",
+    "mode": "Static005",
+    "lr": 0.03,
+    "aux_lr": 0.003,
+    "seed": 101,
+    "steps": 1200,
+    "val_loss": 3.7182,
+    "val_ppl": 41.19,
+    "mean_rms_over_005": 0.0,
+    "wall_s": 474.4
+  },
+  {
+    "tag": "Static005_157M_s102",
+    "mode": "Static005",
+    "lr": 0.03,
+    "aux_lr": 0.003,
+    "seed": 102,
+    "steps": 1200,
+    "val_loss": 3.7259,
+    "val_ppl": 41.51,
+    "mean_rms_over_005": 0.0,
+    "wall_s": 411.7
+  },
+  {
+    "tag": "Static005_157M_s103",
+    "mode": "Static005",
+    "lr": 0.03,
+    "aux_lr": 0.003,
+    "seed": 103,
+    "steps": 1200,
+    "val_loss": 3.7302,
+    "val_ppl": 41.69,
+    "mean_rms_over_005": 0.0,
+    "wall_s": 485.2
+  },
+  {
+    "tag": "FluonClean_157M_Trace_s101",
+    "mode": "LiveTrace",
+    "lr": 0.03,
+    "aux_lr": 0.003,
+    "seed": 101,
+    "steps": 1200,
+    "val_loss": 3.7441,
+    "val_ppl": 42.27,
+    "mean_rms_over_005": 2.024,
+    "wall_s": 497.8
+  },
+  {
+    "tag": "NoVrow_26M_aux1e4",
+    "mode": "NoVrow",
+    "lr": 0.03,
+    "aux_lr": 0.0001,
+    "seed": 101,
+    "steps": 400,
+    "val_loss": 5.1991,
+    "val_ppl": 181.12,
+    "mean_rms_over_005": 1.099,
+    "wall_s": 113.3
+  },
+  {
+    "tag": "NoVrow_26M_aux3e5",
+    "mode": "NoVrow",
+    "lr": 0.03,
+    "aux_lr": 3e-05,
+    "seed": 101,
+    "steps": 400,
+    "val_loss": 5.8895,
+    "val_ppl": 361.24,
+    "mean_rms_over_005": 1.114,
+    "wall_s": 111.9
+  },
+  {
+    "tag": "Nesterov095_26M_lr005",
+    "mode": "Nesterov095",
+    "lr": 0.005,
+    "aux_lr": 0.003,
+    "seed": 101,
+    "steps": 400,
+    "val_loss": 5.0588,
+    "val_ppl": 157.4,
+    "mean_rms_over_005": 1.0,
+    "wall_s": 119.5
+  },
+  {
+    "tag": "Nesterov095_26M_lr010",
+    "mode": "Nesterov095",
+    "lr": 0.01,
+    "aux_lr": 0.003,
+    "seed": 101,
+    "steps": 400,
+    "val_loss": 4.9722,
+    "val_ppl": 144.34,
+    "mean_rms_over_005": 1.0,
+    "wall_s": 106.0
+  },
+  {
+    "tag": "Nesterov095_26M_lr015",
+    "mode": "Nesterov095",
+    "lr": 0.015,
+    "aux_lr": 0.003,
+    "seed": 101,
+    "steps": 400,
+    "val_loss": 5.1045,
+    "val_ppl": 164.76,
+    "mean_rms_over_005": 1.044,
+    "wall_s": 112.6
+  }
+]

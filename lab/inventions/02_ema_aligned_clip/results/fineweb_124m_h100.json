@@ -1,0 +1,56 @@
+[
+  {
+    "arm": "Arm1_Unclipped",
+    "seed": 101,
+    "val_loss": 7.3172,
+    "val_ppl": 1505.97,
+    "rare_tok_loss": 20.4986,
+    "clip_rate": 0.0,
+    "wall_s": 293.5
+  },
+  {
+    "arm": "Arm1_Unclipped",
+    "seed": 102,
+    "val_loss": 7.287,
+    "val_ppl": 1461.2,
+    "rare_tok_loss": 19.4096,
+    "clip_rate": 0.0,
+    "wall_s": 294.4
+  },
+  {
+    "arm": "Arm2_GlobalGC",
+    "seed": 101,
+    "val_loss": 7.2872,
+    "val_ppl": 1461.46,
+    "rare_tok_loss": 20.6084,
+    "clip_rate": 0.815,
+    "wall_s": 294.4
+  },
+  {
+    "arm": "Arm2_GlobalGC",
+    "seed": 102,
+    "val_loss": 7.2733,
+    "val_ppl": 1441.31,
+    "rare_tok_loss": 19.8878,
+    "clip_rate": 0.783,
+    "wall_s": 295.6
+  },
+  {
+    "arm": "Arm8_EMA_Aligned_Clip",
+    "seed": 101,
+    "val_loss": 7.1077,
+    "val_ppl": 1221.38,
+    "rare_tok_loss": 16.022,
+    "clip_rate": 0.593,
+    "wall_s": 297.5
+  },
+  {
+    "arm": "Arm8_EMA_Aligned_Clip",
+    "seed": 102,
+    "val_loss": 7.2249,
+    "val_ppl": 1373.27,
+    "rare_tok_loss": 15.3261,
+    "clip_rate": 0.497,
+    "wall_s": 297.5
+  }
+]
