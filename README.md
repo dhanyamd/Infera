@@ -12,9 +12,9 @@
 
 Standard coding and research agents fail on real scientific R&D for three practical reasons:
 
-1. **Partial Context & Hallucinated APIs:** Top-k vector search pulls only the loudest snippets, burying smaller/unexplored research threads, missing links across separate lines of work, and leaving agents to guess package signatures, compiler flags, or paper results instead of reading actual code and primary texts.
-2. **Exit-0 Proxy Bias Instead of Real Falsification:** Typical agent loops edit a script, run a toy smoke check, see `exit 0`, and declare a win — with no matched baselines, no leak/split checks, no real GPU sweep, and no test designed to prove the hypothesis wrong.
-3. **Lost State & Repeated Mistakes Across Rounds:** Passing raw chat transcripts from round to round fills context windows with stale guesses and dead code — agents forget which runs actually executed, which ideas were already disproved, and why a run failed.
+1. **Tunnel-Vision Retrieval & Phantom APIs:** Top-k vector search locks onto dense clusters, starving smaller research threads, missing long-range links across separate lines of work, and leaving agents to guess library signatures, kernel flags, and unverified paper claims.
+2. **Surrogate Pass Illusion & Baseline Drift:** Conventional loops treat green toy checks as experimental proof — skipping matched compute budgets, data-leak audits, real hardware sweeps, and decisive refutation controls.
+3. **Ephemeral Runs & Compounding Context Rot:** Passing raw transcripts across rounds floods the context window with dead code and stale assumptions, forcing later iterations to re-run disproved paths with no durable state.
 
 Infera solves this with an end-to-end engineering pipeline: a typed epistemic knowledge graph (`trackinizer/`), zero-starvation 100%-DFS cluster comprehension (`corpus.py`, `explorer.py`), a persistent polyglot Context Engine and primary literature search (`pkg_atlas/`, `wesearch/`), isolated GPU/sandbox execution (`sandbox.py`, `modal_exec.py`, `sagent/`), independent code auditing (`critic.py`), and cross-round method updates.
 
