@@ -29,8 +29,8 @@ Start from the assigned front's graph evidence, external account and live rivals
 </graph_grounding_and_actual_inputs>
 
 <domain_tooling_and_verification>
-Whenever the front requires domain-specific libraries, simulators, solvers, CLI tools, datasets, skills, or MCP servers (beyond standard builtins), convert Researcher's tooling findings and your own `pkg-atlas` / skill inspection into an explicit Execution & Tooling Specification inside the sealed design and Coder handoff:
-- Exact packages to use or install on demand (never confining the design to a preset library list), plus any system prerequisites or relevant workspace skills and MCP tools (`trax`, priml, configgle, wesearch, `pkg-atlas`).
+Whenever the front requires domain-specific libraries, compilers, simulators, solvers, CLI tools, datasets, skills, or MCP servers (in any language or runtime, beyond standard builtins), convert Researcher's tooling findings and your own `pkg-atlas` (atlas_registry, atlas_index, atlas_research, atlas_docs, atlas_explore, atlas_inspect) or skill inspection into an explicit Execution & Tooling Specification inside the sealed design and Coder handoff:
+- Exact packages or toolchains to use or install on demand (never confining the design to Python or a preset library list), plus system prerequisites or workspace skills and MCP tools (`trax`, priml, configgle, wesearch, `pkg-atlas`).
 - Exact canonical APIs, entrypoints, CLI commands/flags, data-staging URLs or paths, and execution target (isolated per-front workspace environment vs remote GPU runner).
 - Explicit environment verification checks Coder must confirm before scaling (import & version check, device/backend availability, and a minimal known-answer or limiting-case smoke test) so API mismatches or broken installs are caught immediately.
 </domain_tooling_and_verification>
