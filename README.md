@@ -55,14 +55,9 @@ flowchart LR
 
 ## Core Engineering
 
-### 1. Epistemic Graph & Full-Cluster Traversal (`trackinizer/`, `corpus.py`, `explorer.py`)
-Stores issues, beliefs, experiments, papers, and code changes as typed records linked by directional evidence edges (`proves`, `disproves`, `narrows`, `requires`) in PostgreSQL. Splits the graph by top-level issue family and connected component into large, medium, and small clusters read round-robin by parallel DFS workers so smaller branches are never buried under dense hubs, surfacing cross-cluster links before hypothesis planning starts.
-
-### 2. Domain-Agnostic R&D & Multi-Use-Case Execution (`scientist.py`, `planner.py`, `coder.py`, `critic.py`, `sandbox.py`)
-Built to operate without domain presets across ML systems, silicon/RTL verification, biotech/chemistry, quantitative modeling, physics simulation, and complex software/infrastructure debugging. Supports invention, mechanism discovery, hyperparameter/kernel optimization, regression diagnosis, and fault isolation under pre-registered controls, isolated sandbox execution, and independent adversarial code checks.
-
-### 3. Local & Remote Context Server (`lab/pkg_atlas/`)
-Open-source 10-tool MCP server (`pkg-atlas`, stdio and HTTP) giving every agent live access to code, packages, data, and papers. Combines Python AST and `.Config` class inspection with a persistent incremental SQLite FTS5 index covering any UTF-8 codebase, CSV schemas, arXiv PDFs, docs sitemaps, and unpacked `pypi:`, `npm:`, `crates:`, or `github:` packages without executing remote code.
+1. **Epistemic Graph & Full-Cluster Traversal:** Stores issues, beliefs, experiments, papers, and code changes as typed records linked by directional evidence edges (`proves`, `disproves`, `narrows`, `requires`) in PostgreSQL. Splits the graph by top-level issue family and connected component into large, medium, and small clusters read round-robin by parallel DFS workers so smaller branches are never buried under dense hubs, surfacing cross-cluster links before hypothesis planning starts.
+2. **Domain-Agnostic R&D & Multi-Use-Case Execution:** Built to operate without domain presets across ML systems, silicon/RTL verification, biotech/chemistry, quantitative modeling, physics simulation, and complex software/infrastructure debugging. Supports invention, mechanism discovery, hyperparameter/kernel optimization, regression diagnosis, and fault isolation under pre-registered controls, isolated sandbox execution, and independent adversarial code checks.
+3. **Local & Remote Context Server:** Open-source 10-tool MCP server (`pkg-atlas`, stdio and HTTP) giving every agent live access to code, packages, data, and papers. Combines Python AST and `.Config` class inspection with a persistent incremental SQLite FTS5 index covering any UTF-8 codebase, CSV schemas, arXiv PDFs, docs sitemaps, and unpacked `pypi:`, `npm:`, `crates:`, or `github:` packages without executing remote code.
 
 ---
 
