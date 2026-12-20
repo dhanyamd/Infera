@@ -64,9 +64,9 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     )
     parser.add_argument(
         "--coder-cli",
-        choices=["", "claude", "gemini", "sagent"],
-        default="",
-        help="Optional CLI override specifically for CODER (e.g. sagent).",
+        choices=["sagent", "claude", "gemini", "same", ""],
+        default="sagent",
+        help="CLI engine for CODER (default: sagent; pass 'same' or another CLI to override).",
     )
     parser.add_argument(
         "--coder-model",
@@ -293,9 +293,10 @@ def main(argv: list[str] | None = None) -> int:
     print("      TRACKINIZER AUTONOMOUS RESEARCH CAMPAIGN RUNNER            ")
     print("═════════════════════════════════════════════════════════════════")
     print(f"CLI Engine:    {args.cli} {f'({args.model})' if args.model else ''}")
-    if getattr(args, "coder_cli", ""):
+    effective_coder_cli = "" if getattr(args, "coder_cli", "") in ("", "same") else args.coder_cli
+    if effective_coder_cli:
         cm = getattr(args, "coder_model", "")
-        print(f"Coder Engine:  {args.coder_cli} {f'({cm})' if cm else ''}")
+        print(f"Coder Engine:  {effective_coder_cli} {f'({cm})' if cm else ''}")
     print(f"Rounds:        {args.rounds} (turn budget: {args.turns}/round)")
     print(f"Autonomy:      {args.autonomy}")
     print(f"Workdir:       {workdir}")
@@ -322,7 +323,7 @@ def main(argv: list[str] | None = None) -> int:
                   timeout=int(getattr(args, "timeout", 3600) or 3600),
                   env=bench_env or None, thinking=args.thinking,
                   sequential=bool(getattr(args, "sequential", False)),
-                  coder_cli=getattr(args, "coder_cli", ""),
+                  coder_cli=effective_coder_cli,
                   coder_model=getattr(args, "coder_model", ""),
                   wesearch=bool(getattr(args, "wesearch", True)))
 

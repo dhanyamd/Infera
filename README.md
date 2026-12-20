@@ -88,7 +88,7 @@ uv run python -m trackinizer.server \
   --no-auth \
   --log-level WARNING
 
-# 2. Launch a discovery campaign (claude, gemini, or sagent)
+# 2. Launch a discovery campaign (CODER defaults to sagent; pass --coder-cli same to match --cli)
 uv run infera \
   --url http://127.0.0.1:8845 \
   --cli claude \
@@ -97,8 +97,8 @@ uv run infera \
   --autonomy sandboxed \
   --workdir workdir_run1
 
-# Optional: run with hybrid CODER on sagent or launch the live Ghostty TUI
-uv run infera --url http://127.0.0.1:8845 --cli claude --coder-cli sagent --tui
+# Optional: launch the live Ghostty Discovery TUI
+uv run infera --url http://127.0.0.1:8845 --cli claude --tui
 uv run infera --tui --demo --domain ml
 ```
 

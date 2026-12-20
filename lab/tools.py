@@ -380,8 +380,11 @@ class Bench:
         is_coder = role == "CODER" or role.startswith("CODER:")
         if is_coder and self.coder_cli and self.coder_adapter is not None:
             raw_model = self.coder_model if model is None else model
-            if not raw_model and self.cli == "claude" and self.coder_cli == "sagent" and self.model:
-                raw_model = self.model
+            if not raw_model and self.cli == "claude" and self.coder_cli == "sagent":
+                if self.model:
+                    raw_model = self.model
+                elif not os.environ.get("ANTHROPIC_API_KEY"):
+                    raw_model = "anthropic-cli/opus-4.6"
             if (
                 self.coder_cli == "sagent"
                 and raw_model

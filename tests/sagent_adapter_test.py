@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -169,7 +170,16 @@ def test_parse_args_coder_cli_and_wesearch_flags() -> None:
 
     default_args = lab_main.parse_args([])
     assert default_args.wesearch is True
-    assert default_args.coder_cli == ""
+    assert default_args.coder_cli == "sagent"
+
+    same_args = lab_main.parse_args(["--coder-cli", "same"])
+    assert same_args.coder_cli == "same"
+
+    # Default --cli claude + default CODER sagent routes cleanly via anthropic-cli when no API key is set
+    bench_default = tools.Bench(cli="claude", coder_cli="sagent", autonomy=tools.SANDBOXED)
+    cli_name, _, routed_model = bench_default._route("CODER", None)
+    assert cli_name == "sagent"
+    assert routed_model == "anthropic-cli/opus-4.6" or bool(os.environ.get("ANTHROPIC_API_KEY"))
 
 
 def test_workspace_provisions_packaged_skills_and_gemini_mcp_without_repo_dotfolders(tmp_path) -> None:
