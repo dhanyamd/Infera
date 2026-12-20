@@ -55,14 +55,14 @@ flowchart LR
 
 ## Core Engineering
 
-### 1. Epistemic Knowledge Graph & Zero-Starvation Traversal (`trackinizer/`, `corpus.py`, `explorer.py`)
-Models scientific state as typed records (`Issue`, `Belief`, `Experiment`, `Paper`, `CodeChange`) linked by signed valence edges (`proves`, `disproves`, `narrows`, `requires`) in PostgreSQL. Partitions graphs deterministically into size-stratified `family`/`island` clusters interleaved round-robin so dense hubs never bury sparse branches, while parallel 100%-DFS readers extract cross-cluster parallels before synthesis begins.
+### 1. Epistemic Graph & Full-Cluster Traversal (`trackinizer/`, `corpus.py`, `explorer.py`)
+Stores issues, beliefs, experiments, papers, and code changes as typed records linked by directional evidence edges (`proves`, `disproves`, `narrows`, `requires`) in PostgreSQL. Splits the graph by top-level issue family and connected component into large, medium, and small clusters read round-robin by parallel DFS workers so smaller branches are never buried under dense hubs, surfacing cross-cluster links before hypothesis planning starts.
 
-### 2. Polyglot Context Engine (`lab/pkg_atlas/`)
-Open-source 10-tool MCP server (`pkg-atlas`, `stdio` + hosted `streamable-http`) with flat zero-`$defs` schemas shared across every working role. Pairs live Python AST + MRO `.Config` reflection with persistent incremental SQLite FTS5 indexing across any UTF-8 language/DSL via universal symbol extraction (Rust, CUDA, SystemVerilog, Lean, Julia, Zig, etc.), CSV schemas, arXiv/PDFs, `sitemap.xml` crawls, and zero-exec `pypi:` / `npm:` / `crates:` / `github:` ingestion.
+### 2. Local & Remote Context Server (`lab/pkg_atlas/`)
+Open-source 10-tool MCP server (`pkg-atlas`, stdio and HTTP) giving every agent live access to code, packages, data, and papers. Combines Python AST and `.Config` class inspection with a persistent incremental SQLite FTS5 index covering any UTF-8 codebase, CSV schemas, arXiv PDFs, docs sitemaps, and unpacked `pypi:`, `npm:`, `crates:`, or `github:` packages without executing remote code.
 
-### 3. Blinded Orthogonal Evaluation & Pareto Method Evolution (`graders.py`, `auditor.py`, `chief.py`)
-Prevents reward hacking by grading side-randomized `(Before, After)` graph snapshots across four non-compensatory axes — **Substance**, **Discovery**, **Coverage**, and **Calibration** — gated by null-pair flip-rate reliability audits. Non-dominated updates only are compiled into `MUTATED_SKILL.md` for subsequent rounds.
+### 3. Round Comparison & Method Updates (`graders.py`, `auditor.py`, `chief.py`)
+Checks whether a round actually improved the graph by comparing shuffled before/after snapshots across four separate checks (substance, discovery, coverage, calibration) with identical-pair sanity checks, writing concrete method updates into `MUTATED_SKILL.md` only when nothing regresses.
 
 ---
 
