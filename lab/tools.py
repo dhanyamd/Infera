@@ -57,6 +57,7 @@ import re
 import shutil
 import subprocess
 import sys
+import threading
 import time
 import uuid
 from pathlib import Path
@@ -68,6 +69,14 @@ from trackinizer.runs.adapters.claude import ClaudeAdapter
 from trackinizer.runs.adapters.custom_types import Adapter
 from trackinizer.runs.adapters.gemini import GeminiAdapter
 from lab.support.sagent_adapter import SagentAdapter
+
+
+_ORIG_SUBPROCESS_RUN = subprocess.run
+
+_SIMULATED_TOOL_XML_RE = re.compile(
+    r"<(?:invoke\b[^>]*\bname=|/?tool_call\b|/?tool_use\b|/?tool_result\b|antml:function_calls\b)",
+    re.IGNORECASE,
+)
 
 
 _PACKAGE_DIR = Path(__file__).resolve().parent
@@ -620,7 +629,11 @@ class Bench:
             session_id_hint = uuid.uuid4().hex
             if hasattr(active_adapter, "session_path"):
                 session_path_hint = active_adapter.session_path(cwd, session_id_hint)
-            argv = [binary, "--output-format", "json"]
+            use_stream = bool(
+                callable(getattr(self, "on_event", None))
+                and subprocess.run is _ORIG_SUBPROCESS_RUN
+            )
+            argv = [binary, "--output-format", "stream-json" if use_stream else "json"]
             base_role = role.split(":", 1)[0].strip()
             if base_role:
                 argv += ["--name", base_role]
@@ -642,7 +655,8 @@ class Bench:
                 argv += ["--model", effective_model]
             effective_sagent_thinking = self.thinking if thinking is None else thinking
             if effective_sagent_thinking > 0:
-                argv += ["--effort", "high"]
+                effort = "medium" if effective_sagent_thinking <= 4096 else "high"
+                argv += ["--effort", effort]
             if tools is not None:
                 parsed_tools = [t for t in re.split(r"[\s,]+", tools.strip()) if t]
                 argv += ["--tools", *(parsed_tools or ["none"])]
@@ -692,21 +706,35 @@ class Bench:
         try:
             for attempt in range(3):
                 try:
-                    done = subprocess.run(
-                        argv, input=stdin_payload, cwd=str(cwd),
-                        env=self._child_env(room, cli=active_cli, adapter=active_adapter),
-                        capture_output=True, text=True,
-                        timeout=timeout or self.timeout, check=False)
-                    raw, err, code = done.stdout, done.stderr, done.returncode
+                    child_env = self._child_env(room, cli=active_cli, adapter=active_adapter)
+                    if active_cli == "sagent" and "--output-format" in argv and argv[argv.index("--output-format") + 1] == "stream-json":
+                        raw, err, code = self._run_sagent_stream(
+                            argv,
+                            stdin_payload=stdin_payload,
+                            cwd=cwd,
+                            env=child_env,
+                            timeout=timeout or self.timeout,
+                        )
+                    else:
+                        done = subprocess.run(
+                            argv, input=stdin_payload, cwd=str(cwd),
+                            env=child_env,
+                            capture_output=True, text=True,
+                            timeout=timeout or self.timeout, check=False)
+                        raw, err, code = done.stdout, done.stderr, done.returncode
                 except subprocess.TimeoutExpired as expired:
                     raw = ""
                     err = f"timed out after {expired.timeout}s"
                     code = -1
 
+                tools_disabled = bool(
+                    tools is not None and (not tools.strip() or tools.strip().lower() == "none")
+                )
                 session = self._read_result(
                     role, raw, err, code, cwd,
                     cli=active_cli, model=effective_model, adapter=active_adapter,
-                    session_id_hint=session_id_hint, session_path_hint=session_path_hint)
+                    session_id_hint=session_id_hint, session_path_hint=session_path_hint,
+                    tools_disabled=tools_disabled)
                 if attempt < 2 and session.exhausted:
                     wait_match = re.search(r"\((\d+)s\)", session.exhausted)
                     if wait_match:
@@ -725,6 +753,147 @@ class Bench:
                 )
         return session
 
+    def _run_sagent_stream(
+        self,
+        argv: Sequence[str],
+        *,
+        stdin_payload: str,
+        cwd: Path,
+        env: Mapping[str, str],
+        timeout: int,
+    ) -> Tuple[str, str, int]:
+        """Run ``sagent`` in ``stream-json`` mode, forwarding live thoughts/tools to ``on_event``."""
+        from lab.tui.stream import classify_tool_call
+
+        proc = subprocess.Popen(
+            list(argv),
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            cwd=str(cwd),
+            env=dict(env),
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+        )
+
+        def _feed_stdin() -> None:
+            try:
+                if proc.stdin is not None:
+                    proc.stdin.write(stdin_payload)
+                    proc.stdin.close()
+            except OSError:
+                pass
+
+        err_chunks: List[str] = []
+
+        def _drain_stderr() -> None:
+            try:
+                if proc.stderr is not None:
+                    for line in proc.stderr:
+                        err_chunks.append(line)
+            except OSError:
+                pass
+
+        threading.Thread(target=_feed_stdin, daemon=True).start()
+        t_err = threading.Thread(target=_drain_stderr, daemon=True)
+        t_err.start()
+
+        deadline = time.monotonic() + max(1, timeout)
+        timer = threading.Timer(max(1.0, float(timeout)), lambda: proc.kill() if proc.poll() is None else None)
+        timer.daemon = True
+        timer.start()
+
+        plain_parts: List[str] = []
+        think_buf = ""
+        plain_buf = ""
+        last_thought = ""
+        final_result: Optional[str] = None
+        cwd_str = str(cwd)
+
+        def _flush_thought(force: bool = False) -> None:
+            nonlocal think_buf, last_thought
+            txt = " ".join(think_buf.split())
+            if not txt:
+                return
+            if not force and len(txt) < 120:
+                return
+            think_buf = ""
+            if txt != last_thought:
+                last_thought = txt
+                self.emit({"type": "agent_thought", "cwd": cwd_str, "subject": txt[:96]})
+
+        try:
+            if proc.stdout is not None:
+                for raw_line in proc.stdout:
+                    s = raw_line.strip()
+                    if not s:
+                        continue
+                    try:
+                        obj = json.loads(s)
+                    except ValueError:
+                        continue
+                    if not isinstance(obj, dict):
+                        continue
+                    desc = str(obj.get("descriptor") or "")
+                    content = str(obj.get("content") or "")
+                    if desc == "text/x-thinking":
+                        think_buf += content
+                        if any(p in content for p in (".", "\n", "—")) and len(think_buf.strip()) >= 80:
+                            _flush_thought(force=True)
+                        elif len(think_buf) >= 200:
+                            _flush_thought(force=True)
+                    elif desc == "text/plain":
+                        _flush_thought(force=True)
+                        plain_parts.append(content)
+                        plain_buf += content
+                        while "</invoke>" in plain_buf:
+                            before, rest = plain_buf.split("</invoke>", 1)
+                            plain_buf = rest
+                            m = re.search(r'<invoke\s+name="([^"]+)">([\s\S]*)$', before)
+                            if m:
+                                tname, tbody = m.group(1), m.group(2)
+                                args = dict(re.findall(r'<parameter\s+name="([^"]+)">([\s\S]*?)</parameter>', tbody))
+                                ev = classify_tool_call(tname, args)
+                                if ev is not None:
+                                    self.emit({"type": "agent_tool", "cwd": cwd_str, **ev})
+                    elif desc == "text/x-tool-label":
+                        _flush_thought(force=True)
+                        lbl = " ".join(content.split())
+                        if lbl:
+                            low = lbl.lower()
+                            kind = "edit" if any(k in low for k in ("edit", "write")) else (
+                                "bash" if any(k in low for k in ("bash", "run", "python", "pytest", "trax")) else "tool"
+                            )
+                            badge = "running" if kind == "bash" else "tool"
+                            bcolor = "sky" if kind == "bash" else "lilac"
+                            self.emit({
+                                "type": "agent_tool",
+                                "cwd": cwd_str,
+                                "kind": kind,
+                                "text": lbl[:110],
+                                "badge": badge,
+                                "badge_color": bcolor,
+                            })
+                    elif desc == "result":
+                        _flush_thought(force=True)
+                        final_result = json.dumps({"content": content})
+            rc = proc.wait(timeout=max(1.0, deadline - time.monotonic()))
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait()
+            raise
+        finally:
+            timer.cancel()
+            t_err.join(timeout=1.0)
+
+        if time.monotonic() > deadline and rc != 0:
+            raise subprocess.TimeoutExpired(argv, timeout, output="".join(plain_parts), stderr="".join(err_chunks))
+
+        if final_result is None:
+            final_result = json.dumps({"content": "".join(plain_parts)})
+        return final_result, "".join(err_chunks), rc
+
     # -- reading what came back ------------------------------------------
 
     def _read_result(self, role: str, raw: str, err: str, code: int,
@@ -733,7 +902,8 @@ class Bench:
                      model: Optional[str] = None,
                      adapter: Optional[Adapter] = None,
                      session_id_hint: str = "",
-                     session_path_hint: Optional[Path] = None) -> Session:
+                     session_path_hint: Optional[Path] = None,
+                     tools_disabled: bool = False) -> Session:
         """Turn the CLI's own result object into a `Session`.
 
         The CLI reports its outcome as JSON on stdout: the answer, the
@@ -851,6 +1021,20 @@ class Bench:
                         session.exhausted = hit
                 except OSError:
                     pass
+        if not tools_disabled and not session.failed:
+            has_tool_call = any(m.kind == "ToolCall" for m in session.moves)
+            if not has_tool_call:
+                texts = [answer] + [
+                    str(getattr(r, "content", "") or "")
+                    for r in session.records
+                    if type(r).__name__ == "AssistantMessage"
+                ]
+                if any(_SIMULATED_TOOL_XML_RE.search(t) for t in texts if t):
+                    session.failed = True
+                    session.stopped = (
+                        "simulated tool calls in text without real ToolCall execution "
+                        "(tools likely unbound)"
+                    )
         return session
 
     def _attach_trail(self, session: Session, *,
@@ -990,12 +1174,20 @@ def _hit_the_limit(payload: Mapping[str, Any], raw: str) -> str:
     """
     status = payload.get("apiErrorStatus") or payload.get("status")
     named = str(payload.get("error") or "").lower()
+    lower_raw = raw.lower()
     looks_like = (
         str(status) == "429"
         or "rate_limit" in named
-        or "terminalquotaerror" in raw.lower()
-        or "exhausted your daily quota" in raw.lower()
-        or "exceeded your current quota" in raw.lower()
+        or "rate limit" in named
+        or "limit reached" in named
+        or "session limit" in named
+        or "usage limit" in named
+        or "terminalquotaerror" in lower_raw
+        or "exhausted your daily quota" in lower_raw
+        or "exceeded your current quota" in lower_raw
+        or "you've hit your limit" in lower_raw
+        or "you've hit your session limit" in lower_raw
+        or "5-hour limit reached" in lower_raw
     )
     if not looks_like:
         # The result object does not always carry the error; the session's
@@ -1013,8 +1205,8 @@ def _hit_the_limit(payload: Mapping[str, Any], raw: str) -> str:
             or re.search(r'"apiErrorStatus"\s*:\s*429', raw))
     if not looks_like:
         return ""
-    for marker in ("session limit", "usage limit", "rate limit"):
-        at = raw.lower().find(marker)
+    for marker in ("5-hour limit", "session limit", "usage limit", "rate limit", "hit your limit"):
+        at = lower_raw.find(marker)
         if at != -1:
             return " ".join(raw[max(0, at - 40):at + 120].split())
     return "a usage limit was reached; the CLI did not say when it resets"

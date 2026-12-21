@@ -69,3 +69,30 @@ def test_the_observed_result_gets_one_critic_review_before_integration() -> None
     assert "ask the Critic for one independent review" in c
     assert "this front's code and observed result" in c
     assert "the Scientist integrates only what survives" in c
+
+
+def test_draft_uses_minimal_no_tool_charter_and_skips_simulated_tool_xml(tmp_path) -> None:
+    seen_kw: list[dict] = []
+
+    class _RecordingBench:
+        thinking = 12000
+
+        def ask(self, role: str, material: str, workdir: str, **kwargs) -> Session:
+            seen_kw.append({"role": role, **kwargs})
+            if role == "CODER:draft":
+                return Session(
+                    role=role, cli="fake",
+                    answer='<invoke name="Bash"><parameter name="command">ls</parameter></invoke>',
+                )
+            return Session(
+                role=role, cli="fake", answer="built",
+                structured={"role": "CODER", "thought": "t", "done": True},
+            )
+
+    sess = coder.run(_RecordingBench(), _Knowledge(), str(tmp_path), task="compute Z")
+    draft_kw = seen_kw[0]
+    assert draft_kw["role"] == "CODER:draft"
+    assert draft_kw["tools"] == ""
+    assert draft_kw["thinking"] == 4096
+    assert "NEVER emit <invoke>" in draft_kw["charter"]
+    assert not any(m.kind == "SandboxRun" for m in sess.moves)

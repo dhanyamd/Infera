@@ -73,6 +73,23 @@ You do not settle the final interpretation. After execution, ask the Critic for 
 """
 
 
+_DRAFT_CHARTER = (
+    "You are drafting a standalone core-check Python script. You have NO tools "
+    "or shell access in this step: NEVER emit <invoke>, <tool_call>, <tool_use>, "
+    "or <tool_result> XML blocks, and NEVER narrate or simulate running commands. "
+    "Output ONLY raw executable Python code (<30s runtime) with no fences and no prose."
+)
+
+
+def _has_simulated_tool_xml(text: str) -> bool:
+    import re
+    return bool(re.search(
+        r"<(?:invoke\b[^>]*\bname=|/?tool_call\b|/?tool_use\b|/?tool_result\b|antml:function_calls\b)",
+        text or "",
+        re.IGNORECASE,
+    ))
+
+
 def _verified(bench: Bench, box: Sandbox, knowledge: Knowledge, plan: str,
               workdir: str, *, autonomy: Optional[str] = None
               ) -> tuple[Session, Optional[Run], Sandbox]:
@@ -91,11 +108,17 @@ def _verified(bench: Bench, box: Sandbox, knowledge: Knowledge, plan: str,
         "uses another language or simulator, invoke/compile or validate its "
         "minimal harness via subprocess). No fences, no explanation.",
     ])
-    draft = bench.ask("CODER:draft", asked, workdir, charter=CHARTER,
-                      autonomy=autonomy)
+    draft_thinking = min(4096, getattr(bench, "thinking", 12000) or 4096)
+    draft = bench.ask("CODER:draft", asked, workdir, charter=_DRAFT_CHARTER,
+                      autonomy=autonomy, tools="", thinking=draft_thinking)
     code = _unfenced(draft.answer)
     checked = None
-    if code.strip() and not draft.failed and not draft.refused:
+    if (
+        code.strip()
+        and not draft.failed
+        and not draft.refused
+        and not _has_simulated_tool_xml(code)
+    ):
         checked = box.exec(code, name="core-check")
     return draft, checked, box
 

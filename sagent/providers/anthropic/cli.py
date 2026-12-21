@@ -207,6 +207,10 @@ class AnthropicCLI(HasModels, AsyncResource):
             "DISABLE_AUTO_COMPACT": "1",
             "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
             "CLAUDE_CODE_SKIP_PROMPT_HISTORY": "1",
+            # Without ENABLE_TOOL_SEARCH=false, claude >=2.1.220 with --tools ""
+            # defaults to optimistic ToolSearch mode without the ToolSearch tool,
+            # leaving the MCP server pending and exposing tools: [].
+            "ENABLE_TOOL_SEARCH": "false",
             # A held call waits for the caller's tool, which may run for hours.
             "MCP_TOOL_TIMEOUT": str(24 * 3600 * 1000),
         }

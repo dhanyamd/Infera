@@ -249,3 +249,67 @@ def test_sagent_passes_name_effort_and_extracts_journal_spend_and_outward(tmp_pa
     assert argv[argv.index("--effort") + 1] == "high"
     assert sess.looked_outward == 1
     assert abs(sess.cost_usd - 0.0425) < 1e-9
+
+
+def test_anthropic_cli_disables_tool_search_and_mcp_serializes_immutable_schema() -> None:
+    import asyncio
+    from dataclasses import dataclass
+    from treekle import immutable
+    from sagent.providers.anthropic.cli import AnthropicCLI
+    from sagent.providers.tool_server import McpMount
+
+    @dataclass
+    class _FakeTool:
+        name: str
+        description: str
+        schema: object
+
+    async def _check() -> None:
+        provider = AnthropicCLI()
+        try:
+            env = await provider.environment()
+            assert env.get("ENABLE_TOOL_SEARCH") == "false"
+        finally:
+            await provider.aclose()
+
+        mount = McpMount("http://127.0.0.1:0/mcp")
+        mount.offer([
+            _FakeTool(
+                name="Bash",
+                description="run shell",
+                schema=immutable({"type": "object", "properties": {"command": {"type": "string"}}}),
+            ),
+        ])
+        dumped = mount.listed().model_dump(by_alias=True, mode="json", exclude_none=True)
+        assert dumped["tools"][0]["inputSchema"]["properties"]["command"]["type"] == "string"
+
+    asyncio.run(_check())
+
+
+def test_simulated_tool_calls_without_real_execution_fail_and_sagent_quota_detected(tmp_path, monkeypatch) -> None:
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "xdg"))
+
+    def fake_simulated_run(argv, **kw):
+        sess_path = Path(argv[argv.index("--session") + 1])
+        sess_path.parent.mkdir(parents=True, exist_ok=True)
+        fake_prose = '<invoke name="Bash"><parameter name="command">python x.py</parameter></invoke> {"role":"CODER","thought":"t","done":true}'
+        sess_path.write_text(record_line(AssistantMessage(content=fake_prose)).decode())
+        return SimpleNamespace(stdout=json.dumps({"content": fake_prose}), stderr="", returncode=0)
+
+    monkeypatch.setattr(tools.subprocess, "run", fake_simulated_run)
+    bench = tools.Bench(cli="claude", coder_cli="sagent", autonomy=tools.SANDBOXED)
+    fake_sess = bench.ask("CODER", "run x", str(tmp_path), charter="C")
+    assert fake_sess.failed is True
+    assert "simulated tool calls" in fake_sess.stopped
+
+    def fake_quota_run(argv, **kw):
+        return SimpleNamespace(
+            stdout=json.dumps({"error": "5-hour limit reached. Resets Mon Dec 21 23:10:00 (3h 58m 2s)."}),
+            stderr="model call failed: You've hit your session limit · resets 11:10pm (Asia/Calcutta)\n",
+            returncode=1,
+        )
+
+    monkeypatch.setattr(tools.subprocess, "run", fake_quota_run)
+    quota_sess = bench.ask("CODER", "run x", str(tmp_path), charter="C")
+    assert quota_sess.failed is True
+    assert "5-hour limit reached" in quota_sess.exhausted

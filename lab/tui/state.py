@@ -623,6 +623,12 @@ class TUIStore:
             self.live = True
             self._apply_view_payload_unlocked(event)
             if etype == "round_start":
+                for prev in self.blocks:
+                    if prev.active:
+                        prev.active = False
+                        if not prev.meta_right:
+                            prev.meta_right = "interrupted"
+                self._block_alias.clear()
                 rnum = int(event.get("round", 1))
                 rtotal = int(event.get("rounds", rnum))
                 tbudget = int(event.get("turns", 24))
@@ -681,6 +687,12 @@ class TUIStore:
                     sibling.thinking_label = f"{sibling.fanout_done}/{sibling.fanout} batches read"
                     self._block_alias[bid] = sibling.block_id
                 else:
+                    self._block_alias.pop(bid, None)
+                    for prev in self.blocks:
+                        if prev.block_id == bid and prev.active:
+                            prev.active = False
+                            if not prev.meta_right:
+                                prev.meta_right = time.strftime("%H:%M:%S")
                     default_think = (
                         "reading cluster DFS batch"
                         if role in ("CLUSTER_READER", "READER")
@@ -707,6 +719,11 @@ class TUIStore:
                 blk = self._find_block_unlocked(bid)
                 if blk and subj:
                     blk.thinking_label = subj[:72]
+                    if blk.active:
+                        lines = [ln for ln in (blk.narrative or "").splitlines() if ln.strip()]
+                        if not lines or lines[-1] != subj:
+                            lines.append(subj)
+                        blk.narrative = "\n".join(lines[-3:])[:340]
                     self.version += 1
 
             elif etype == "agent_tool":

@@ -25,7 +25,7 @@ import logging
 import socket
 import uuid
 
-from treekle import PlainTree, immutable
+from treekle import PlainTree, immutable, mutable
 
 from sagent.journal.types import ToolCall
 from sagent.types import AsyncResource
@@ -151,7 +151,7 @@ class McpMount:
                 mcp_types.Tool(
                     name=tool.name,
                     description=tool.description,
-                    input_schema=dict(tool.schema),
+                    input_schema=mutable(tool.schema),
                 )
                 for tool in self._tools.values()
             ],

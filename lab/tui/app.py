@@ -1105,6 +1105,8 @@ class InferaTUIApp(App[None]):
 
         for blk in snap:
             scroll.mount(self._build_agent_block(blk))
+        if any(b.active for b in snap):
+            scroll.call_after_refresh(scroll.scroll_end, animate=False)
 
     def _build_agent_block(self, blk: AgentBlock) -> Vertical:
         rhex = _COLOR_HEX.get(blk.role_color, "#F5F6F8")
