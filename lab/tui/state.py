@@ -781,42 +781,33 @@ class TUIStore:
                 if blk and thought:
                     blk.narrative = thought[:420]
                     blk.collapsed_summary = thought[:150]
-                for finding in event.get("findings") or ():
-                    claim = str(finding.get("claim") or "")
-                    checked = bool(finding.get("checked"))
-                    filed = ", ".join(finding.get("filed") or ())
-                    if checked and claim:
-                        kind, prefix = _classify_outcome_kind(claim)
-                        idx = len(self.breakthroughs) + 1
-                        self.breakthroughs.append(
-                            BreakthroughItem(
-                                idx=idx,
-                                code=f"{prefix}-{idx:02d}",
-                                kind=kind,
-                                accent=("mint", "sky", "lilac", "amber")[(idx - 1) % 4],
-                                name=claim[:42],
-                                exp_id=filed or f"turn-{tnum}",
-                                badge_right=filed or "verified",
-                                header_meta=f"Front F{blk.front_idx if blk else 1} · {filed or 'checked'}",
-                                one_liner=claim[:120],
-                                metric_left="Critic/Coder checked",
-                                metric_right=filed or "PASS",
-                                section_heading="MECHANISM, ROOT CAUSE & DERIVATION",
-                                mechanism_text=claim,
+                role_upper = str(event.get("role") or (blk.role if blk else "")).strip().upper()
+                if role_upper in ("CRITIC", "SCIENTIST"):
+                    for finding in event.get("findings") or ():
+                        claim = str(finding.get("claim") or "")
+                        checked = bool(finding.get("checked"))
+                        filed_list = [str(x) for x in (finding.get("filed") or ()) if str(x)]
+                        filed = ", ".join(filed_list)
+                        if checked and claim:
+                            kind, prefix = _classify_outcome_kind(claim)
+                            idx = len(self.breakthroughs) + 1
+                            self.breakthroughs.append(
+                                BreakthroughItem(
+                                    idx=idx,
+                                    code=f"{prefix}-{idx:02d}",
+                                    kind=kind,
+                                    accent=("mint", "sky", "lilac", "amber")[(idx - 1) % 4],
+                                    name=claim[:42],
+                                    exp_id=filed or f"turn-{tnum}",
+                                    badge_right=filed or "verified",
+                                    header_meta=f"Front F{blk.front_idx if blk else 1} · {filed or 'checked'}",
+                                    one_liner=claim[:120],
+                                    metric_left="Critic/Scientist verified",
+                                    metric_right=filed or "PASS",
+                                    section_heading="MECHANISM, ROOT CAUSE & DERIVATION",
+                                    mechanism_text=claim,
+                                )
                             )
-                        )
-                        self.blocks.append(
-                            AgentBlock(
-                                block_id=f"promo-{idx}",
-                                front_idx=blk.front_idx if blk else 1,
-                                role=kind,
-                                subtitle=f"Promoted ({filed or 'verified'})",
-                                role_color="mint",
-                                meta_right=time.strftime("%H:%M:%S"),
-                                narrative=claim[:340],
-                                collapsed_summary=claim[:140],
-                            )
-                        )
                 self.footer_engine_line = (
                     f"engine: infera-v0.1 · {self.total_inquiries:,} inquiries · "
                     f"{len(self.breakthroughs)} breakthroughs promoted"
@@ -1652,9 +1643,11 @@ def _classify_outcome_kind(text: str) -> Tuple[str, str]:
         return "AUDIT", "AUD"
     if any(k in low for k in ("root cause", "diagnos", "stems from", "caused by", "droop", "cliff", "explains why")):
         return "DIAGNOSIS", "DIAG"
-    if any(k in low for k in ("phase transition", "scaling law", "impossibility", "bound", "dissociation")):
+    if any(k in low for k in ("phase transition", "scaling law", "impossibility", "bound", "dissociation", "crossover", "sign flip")):
         return "DISCOVERY", "DISC"
-    return "INVENTION", "INV"
+    if any(k in low for k in ("optimizer", "algorithm", "clipping", "architecture", "mechanism", "novel", "invent", "outperform")):
+        return "INVENTION", "INV"
+    return "FINDING", "FND"
 
 
 def _role_color(role: str) -> str:
@@ -1665,7 +1658,7 @@ def _role_color(role: str) -> str:
         return "sky"
     if r in ("CRITIC",):
         return "rose"
-    if r in ("INVENTION", "DIAGNOSIS", "DISCOVERY", "AUDIT"):
+    if r in ("INVENTION", "DIAGNOSIS", "DISCOVERY", "AUDIT", "FINDING"):
         return "mint"
     return "ink"
 
