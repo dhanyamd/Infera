@@ -39,7 +39,12 @@ from textual.strip import Strip
 from textual.widgets import Button, Input, Static
 
 from lab.tui.bus import EventBus, pump_into
-from lab.tui.charts import DynamicChartWidget, build_matrix_svg, build_trajectory_svg
+from lab.tui.charts import (
+    DynamicChartWidget,
+    build_matrix_svg,
+    build_trajectory_svg,
+    load_visual_to_pil,
+)
 from lab.tui.cells import MatrixHeatmap, TrajectoryChart
 from lab.tui.state import AgentBlock, TUIStore
 
@@ -635,10 +640,20 @@ class InferaTUIApp(App[None]):
         self.graphics_mode = bool(use_graphics)
         if use_graphics:
             return (
-                DynamicChartWidget(lambda: build_trajectory_svg(self.store),
-                                   zoom=2.0, widget_id="chart-trajectory"),
-                DynamicChartWidget(lambda: build_matrix_svg(self._active_matrix()),
-                                   zoom=2.0, widget_id="chart-matrix"),
+                DynamicChartWidget(
+                    self._primary_chart_svg,
+                    pil_builder=self._primary_chart_pil,
+                    sig_builder=self._primary_chart_sig,
+                    zoom=2.0,
+                    widget_id="chart-trajectory",
+                ),
+                DynamicChartWidget(
+                    self._secondary_chart_svg,
+                    pil_builder=self._secondary_chart_pil,
+                    sig_builder=self._secondary_chart_sig,
+                    zoom=2.0,
+                    widget_id="chart-matrix",
+                ),
             )
         return (TrajectoryChart(self.store, widget_id="chart-trajectory"),
                 MatrixHeatmap(self.store, widget_id="chart-matrix"))
@@ -646,6 +661,50 @@ class InferaTUIApp(App[None]):
     def _active_matrix(self):
         with self.store.lock:
             return self.store.per_front_matrices.get(self.store.selected_front, self.store.matrix)
+
+    def _active_visual(self):
+        with self.store.lock:
+            return self.store.per_front_visuals.get(self.store.selected_front, self.store.visual)
+
+    def _has_series(self) -> bool:
+        with self.store.lock:
+            return any(len(r.series_y) >= 2 for r in self.store.runs)
+
+    def _primary_chart_svg(self) -> str:
+        vis = self._active_visual()
+        if not self._has_series() and vis.svg.strip():
+            return vis.svg
+        return build_trajectory_svg(self.store)
+
+    def _primary_chart_pil(self):
+        vis = self._active_visual()
+        if not self._has_series() and (vis.path or vis.svg):
+            return load_visual_to_pil(vis, zoom=2.0)
+        return None
+
+    def _primary_chart_sig(self) -> str:
+        vis = self._active_visual()
+        if not self._has_series() and (vis.path or vis.svg):
+            return f"vis:{vis.path}:{vis.updated_at}:{len(vis.svg)}"
+        return build_trajectory_svg(self.store)
+
+    def _secondary_chart_svg(self) -> str:
+        vis = self._active_visual()
+        if self._has_series() and vis.svg.strip():
+            return vis.svg
+        return build_matrix_svg(self._active_matrix())
+
+    def _secondary_chart_pil(self):
+        vis = self._active_visual()
+        if self._has_series() and (vis.path or vis.svg):
+            return load_visual_to_pil(vis, zoom=2.0)
+        return None
+
+    def _secondary_chart_sig(self) -> str:
+        vis = self._active_visual()
+        if self._has_series() and (vis.path or vis.svg):
+            return f"vis2:{vis.path}:{vis.updated_at}:{len(vis.svg)}"
+        return build_matrix_svg(self._active_matrix())
 
     def __init__(
         self,
@@ -657,10 +716,13 @@ class InferaTUIApp(App[None]):
         background_runner: Optional[Callable[[TUIStore], None]] = None,
         pause_callback: Optional[Callable[[bool], None]] = None,
         bus: Optional[EventBus] = None,
+        watch_bus: bool = False,
     ) -> None:
         super().__init__()
         self.store = store or TUIStore()
         self.bus = bus
+        self._watch_bus = bool(watch_bus)
+        self._bus_tail_offset: int = 0
         self.demo_mode = demo_mode
         self._tick_interval = max(0.08, tick_interval)
         self._background_runner = background_runner
@@ -816,10 +878,16 @@ class InferaTUIApp(App[None]):
         self.set_interval(interval, self._on_tick)
 
         if self.bus is not None:
-            # Drained at 20 Hz: a metric printed by a training step shows up in
-            # well under a second, with no polling anywhere in the chain.
-            for event in self.bus.replay_spool(since=self.store.started_mono_wall()):
-                self.store.ingest_event(event)
+            if self._watch_bus:
+                events, self._bus_tail_offset = self.bus.tail_spool(0)
+                for event in events:
+                    self.store.ingest_event(event)
+                self.store.live = True
+            else:
+                # Drained at 20 Hz: a metric printed by a training step shows up in
+                # well under a second, with no polling anywhere in the chain.
+                for event in self.bus.replay_spool(since=self.store.started_mono_wall()):
+                    self.store.ingest_event(event)
             self.set_interval(0.05, self._drain_bus)
 
         if self._background_runner is not None:
@@ -829,7 +897,15 @@ class InferaTUIApp(App[None]):
     def _drain_bus(self) -> None:
         if self.bus is None:
             return
+        changed = False
+        if self._watch_bus:
+            events, self._bus_tail_offset = self.bus.tail_spool(self._bus_tail_offset)
+            for event in events:
+                self.store.ingest_event(event)
+                changed = True
         if pump_into(self.bus, self.store.ingest_event):
+            changed = True
+        if changed:
             self._sync_ui(force=False)
 
     def on_resize(self) -> None:
@@ -1177,11 +1253,19 @@ class InferaTUIApp(App[None]):
         if rows <= 0:
             return plan
 
-        # The well holds the trajectory, and the matrix beside it when there is
-        # width for two readable columns; otherwise the matrix is its own block.
-        side_by_side = cols >= 56 and "chart" in want and "matrix" in want
+        # Route standalone custom visuals into the primary plot well when no
+        # trajectory curve exists; otherwise pair them side-by-side when wide.
+        has_traj = "chart" in want
+        has_vis = "visual" in want
+        if has_vis and not has_traj:
+            want["chart"] = want.pop("visual")
+            has_traj = True
+            has_vis = False
+
+        secondary_kind = "visual" if has_vis else ("matrix" if "matrix" in want else "")
+        side_by_side = cols >= 56 and has_traj and bool(secondary_kind)
         if side_by_side:
-            want.pop("matrix")
+            want.pop(secondary_kind, None)
 
         footer = 1 if rows >= 13 else 0
         budget = rows - footer
@@ -1191,19 +1275,19 @@ class InferaTUIApp(App[None]):
             plan["footer"] = footer
             return plan
 
-        for name in ("table", "chart", "matrix", "prose"):
+        for name in ("table", "chart", "visual", "matrix", "prose"):
             need = want.get(name)
             if need is None or budget < need:
                 continue
             if name == "table":
                 take = min(7, max(need, budget - sum(
-                    want.get(k, 0) for k in ("chart", "matrix", "prose"))))
-            elif name in ("chart", "matrix"):
-                # Give the plot the slack: a taller trajectory is strictly more
+                    want.get(k, 0) for k in ("chart", "visual", "matrix", "prose"))))
+            elif name in ("chart", "visual", "matrix"):
+                # Give the plot the slack: a taller plot is strictly more
                 # readable, whereas extra table rows are just more baselines.
                 take = min(budget - want.get("prose", 0) if "prose" in want else budget,
                            max(need, budget - sum(
-                               want.get(k, 0) for k in ("matrix", "prose") if k != name)))
+                               want.get(k, 0) for k in ("visual", "matrix", "prose") if k != name)))
             else:
                 take = budget
             take = max(need, min(take, budget))
@@ -1229,12 +1313,12 @@ class InferaTUIApp(App[None]):
         if "table" in plan:
             table.styles.height = plan["table"]
 
-        well_rows = plan.get("chart", 0) or plan.get("matrix", 0)
+        well_rows = plan.get("chart", 0) or plan.get("visual", 0) or plan.get("matrix", 0)
         well.set_class(not well_rows, "hidden")
         if well_rows:
             well.styles.height = well_rows
         traj.set_class("chart" not in plan, "hidden")
-        matrix.set_class(not (plan.get("side_by_side") or "matrix" in plan), "hidden")
+        matrix.set_class(not (plan.get("side_by_side") or "matrix" in plan or "visual" in plan), "hidden")
 
         prose.set_class("prose" not in plan, "hidden")
         if "prose" in plan:
@@ -1265,8 +1349,15 @@ class InferaTUIApp(App[None]):
                 for r in ranked
             ]
             ptitle, phoriz = self.store.plot_title, self.store.plot_horizon
+            vis = self.store.per_front_visuals.get(self.store.selected_front, self.store.visual)
             mat = self.store.per_front_matrices.get(self.store.selected_front, self.store.matrix)
-            mtitle, mbound = mat.title, mat.bound_label
+            has_series = any(len(r.series_y) >= 2 for r in self.store.runs)
+            if not has_series and (vis.path or vis.svg):
+                ptitle, phoriz = vis.title, vis.subtitle
+            if has_series and (vis.path or vis.svg):
+                mtitle, mbound = vis.title, vis.subtitle
+            else:
+                mtitle, mbound = mat.title, mat.bound_label
             wleft, wright = self.store.well_footer_left, self.store.well_footer_right
 
         # Row budget comes from _layout_right_column, which owns the vertical

@@ -14,11 +14,12 @@ import time
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 
-# Keys that make an event an actual metric sample rather than a view hint.
+# Keys that make an event an actual metric/visual payload rather than an empty tick.
 _TELEMETRY_KEYS = (
     "step", "total_steps", "total", "primary", "primary_fmt", "loss", "val_loss",
     "secondary_fmt", "speed", "state", "telemetry_line", "watchdog", "matrix_2d",
     "delta", "sharpe", "ic50", "droop",
+    "visual_path", "image_path", "figure_path", "plot_path", "svg_path", "svg",
 )
 
 
@@ -102,6 +103,17 @@ class Matrix2DState:
     vmax: float = 1.04
     scale_min_label: str = "0.65"
     scale_max_label: str = "1.04 bound"
+
+
+@dataclass
+class VisualArtifactState:
+    """State for any free-form figure/diagram (`.png`/`.svg`/SVG text) in ``02 Live Results``."""
+
+    title: str = ""
+    subtitle: str = ""
+    path: str = ""
+    svg: str = ""
+    updated_at: float = 0.0
 
 
 @dataclass
@@ -229,6 +241,8 @@ class TUIStore:
         self.runs: List[LiveRunItem] = []
         self.matrix: Matrix2DState = Matrix2DState()
         self.per_front_matrices: Dict[int, Matrix2DState] = {}
+        self.visual: VisualArtifactState = VisualArtifactState()
+        self.per_front_visuals: Dict[int, VisualArtifactState] = {}
         self.breakthroughs: List[BreakthroughItem] = []
         self.graph_nodes: List[GraphNodeBox] = []
         self.graph_edges: List[GraphEdgeArrow] = []
@@ -318,6 +332,7 @@ class TUIStore:
             scored = [r for r in self.runs if r.primary_fmt not in ("", "-", "\u2014")]
             with_series = [r for r in self.runs if len(r.series_y) >= 2]
             mat = self.per_front_matrices.get(self.selected_front, self.matrix)
+            vis = self.per_front_visuals.get(self.selected_front, self.visual)
             panels = len(self.text_panels)
             blocks = bool(self.blocks)
 
@@ -329,6 +344,8 @@ class TUIStore:
             out["table"] = 2 + min(6, len(scored))
         if with_series:
             out["chart"] = 7                       # border + subtitle + 4 plot rows
+        if vis.path or vis.svg:
+            out["visual"] = 7
         if mat.values:
             out["matrix"] = 7
         if panels:
@@ -710,10 +727,12 @@ class TUIStore:
                             blk.tools = blk.tools[-16:]
                     self.version += 1
 
-            elif etype == "telemetry_tick":
-                # An event may carry nothing but a view hint or a text panel.
+            elif etype in ("telemetry_tick", "visual", "figure"):
+                # An event may carry nothing but a view hint, visual figure, or text panel.
                 # Without this guard the defaults below would reset the run to
                 # step 0 of 100 at a metric of 0.0 and wipe the table.
+                if "view" in event or "text_panels" in event:
+                    self._apply_view_payload_unlocked(event)
                 if any(k in event for k in _TELEMETRY_KEYS):
                     self._ingest_telemetry_unlocked(event)
 
@@ -798,8 +817,6 @@ class TUIStore:
                                 collapsed_summary=claim[:140],
                             )
                         )
-                # Update fallback 4-axis/progress matrix whenever live runs don't emit custom 2D matrix
-                self._refresh_fallback_matrix_unlocked()
                 self.footer_engine_line = (
                     f"engine: infera-v0.1 · {self.total_inquiries:,} inquiries · "
                     f"{len(self.breakthroughs)} breakthroughs promoted"
@@ -835,77 +852,107 @@ class TUIStore:
             self.version += 1
 
     def _ingest_telemetry_unlocked(self, ev: Dict[str, Any]) -> None:
-        exp_id = str(ev.get("exp_id") or ev.get("run_id") or "exp-live")
-        name = str(ev.get("name") or exp_id)
         fidx = int(ev.get("front_idx") or self.selected_front or 1)
-        step = int(ev.get("step") or 0)
-        total = max(1, int(ev.get("total_steps") or ev.get("total") or 0) or 100)
-        has_metric = any(ev.get(k) is not None for k in ("primary", "loss", "val_loss", "primary_fmt"))
-        raw = ev.get("primary")
-        if raw is None:
-            raw = ev.get("loss", ev.get("val_loss", 0.0))
-        pval = float(raw or 0.0)
-        pfmt = str(ev.get("primary_fmt") or f"{pval:.3f}")
-        sfmt = str(ev.get("secondary_fmt") or ev.get("speed") or "")
-        if ev.get("primary_name"):
-            self.col_primary = str(ev["primary_name"]).upper()[:9]
-            self.plot_title = str(ev["primary_name"])
-        if ev.get("secondary_name"):
-            self.col_secondary = str(ev["secondary_name"]).upper()[:9]
-
-        run = next((r for r in self.runs if r.exp_id == exp_id), None)
-        if run is None:
-            colors = ("sky", "lilac", "mint", "rose")
-            run = LiveRunItem(
-                exp_id=exp_id,
-                front_idx=fidx,
-                front_tag=f"F{fidx}",
-                name=name,
-                dot_color=colors[(fidx - 1) % len(colors)],
+        vis_path = ""
+        for key in ("visual_path", "image_path", "figure_path", "plot_path", "svg_path"):
+            val = str(ev.get(key) or "").strip()
+            if val:
+                vis_path = val
+                break
+        vis_svg = str(ev.get("svg") or "").strip()
+        if vis_path or vis_svg:
+            vis = VisualArtifactState(
+                title=str(ev.get("visual_title") or ev.get("title") or "Experiment Visual"),
+                subtitle=str(ev.get("library") or ev.get("subtitle") or ev.get("kind") or "custom"),
+                path=vis_path,
+                svg=vis_svg,
+                updated_at=float(ev.get("ts") or time.time()),
             )
-            self.runs.insert(0, run)
+            self.visual = vis
+            self.per_front_visuals[fidx] = vis
+            if ev.get("headline"):
+                self.headline_result = str(ev["headline"])
+            if ev.get("delta"):
+                self.headline_delta = str(ev["delta"])
 
-        if "step" in ev:
-            run.step = step
-        if ev.get("total_steps") or ev.get("total"):
-            run.total_steps = total
-        # A mis-parsed line must not render as "210%"; the horizon grows instead.
-        run.total_steps = max(run.total_steps, run.step)
-        run.state = str(ev.get("state") or ("DONE" if run.step >= run.total_steps else "LIVE"))
-        if has_metric:
-            run.primary_val = pval
-            run.primary_fmt = pfmt
-        if sfmt:
-            run.secondary_fmt = sfmt
-        run.telemetry_line = str(
-            ev.get("telemetry_line")
-            or f"{self.col_primary.lower()} {pfmt} · {sfmt} · step {step:,}/{total:,}"
+        has_run_fields = any(
+            ev.get(k) is not None
+            for k in (
+                "step", "total_steps", "total", "primary", "primary_fmt", "loss",
+                "val_loss", "telemetry_line", "watchdog", "state", "sharpe", "ic50", "droop",
+            )
         )
-        if ev.get("watchdog"):
-            run.watchdog_line = str(ev["watchdog"])
-        # Only a real metric sample extends the curve. A partial event (a delta,
-        # a view hint, a watchdog line) carries no measurement, and appending
-        # its zero default would drag the auto-scaled y-axis to the floor.
-        if has_metric:
-            run.series_x.append(float(run.step))
-            run.series_y.append(pval)
-        if len(run.series_x) > 120:
-            run.series_x = run.series_x[-120:]
-            run.series_y = run.series_y[-120:]
+        if has_run_fields:
+            exp_id = str(ev.get("exp_id") or ev.get("run_id") or "exp-live")
+            name = str(ev.get("name") or exp_id)
+            step = int(ev.get("step") or 0)
+            total = max(1, int(ev.get("total_steps") or ev.get("total") or 0) or 100)
+            has_metric = any(ev.get(k) is not None for k in ("primary", "loss", "val_loss", "primary_fmt"))
+            raw = ev.get("primary")
+            if raw is None:
+                raw = ev.get("loss", ev.get("val_loss", 0.0))
+            pval = float(raw or 0.0)
+            pfmt = str(ev.get("primary_fmt") or f"{pval:.3f}")
+            sfmt = str(ev.get("secondary_fmt") or ev.get("speed") or "")
+            if ev.get("primary_name"):
+                self.col_primary = str(ev["primary_name"]).upper()[:9]
+                self.plot_title = str(ev["primary_name"])
+            if ev.get("secondary_name"):
+                self.col_secondary = str(ev["secondary_name"]).upper()[:9]
 
-        # Auto-scale y bounds smoothly
-        all_y = [y for r in self.runs for y in r.series_y]
-        if all_y:
-            lo, hi = min(all_y), max(all_y)
-            pad = max(1e-3, (hi - lo) * 0.14)
-            self.plot_y_min = lo - pad
-            self.plot_y_max = hi + pad
-        self.plot_horizon = f"{run.total_steps:,} steps"
-        best = self._best_candidate_unlocked()
-        if best is not None:
-            self.headline_result = f"{best.name} {best.primary_fmt}"
-        if ev.get("delta"):
-            self.headline_delta = str(ev["delta"])
+            run = next((r for r in self.runs if r.exp_id == exp_id), None)
+            if run is None:
+                colors = ("sky", "lilac", "mint", "rose")
+                run = LiveRunItem(
+                    exp_id=exp_id,
+                    front_idx=fidx,
+                    front_tag=f"F{fidx}",
+                    name=name,
+                    dot_color=colors[(fidx - 1) % len(colors)],
+                )
+                self.runs.insert(0, run)
+
+            if "step" in ev:
+                run.step = step
+            if ev.get("total_steps") or ev.get("total"):
+                run.total_steps = total
+            # A mis-parsed line must not render as "210%"; the horizon grows instead.
+            run.total_steps = max(run.total_steps, run.step)
+            run.state = str(ev.get("state") or ("DONE" if run.step >= run.total_steps else "LIVE"))
+            if has_metric:
+                run.primary_val = pval
+                run.primary_fmt = pfmt
+            if sfmt:
+                run.secondary_fmt = sfmt
+            run.telemetry_line = str(
+                ev.get("telemetry_line")
+                or f"{self.col_primary.lower()} {pfmt} · {sfmt} · step {step:,}/{total:,}"
+            )
+            if ev.get("watchdog"):
+                run.watchdog_line = str(ev["watchdog"])
+            # Only a real metric sample extends the curve. A partial event (a delta,
+            # a view hint, a watchdog line) carries no measurement, and appending
+            # its zero default would drag the auto-scaled y-axis to the floor.
+            if has_metric:
+                run.series_x.append(float(run.step))
+                run.series_y.append(pval)
+            if len(run.series_x) > 120:
+                run.series_x = run.series_x[-120:]
+                run.series_y = run.series_y[-120:]
+
+            # Auto-scale y bounds smoothly
+            all_y = [y for r in self.runs for y in r.series_y]
+            if all_y:
+                lo, hi = min(all_y), max(all_y)
+                pad = max(1e-3, (hi - lo) * 0.14)
+                self.plot_y_min = lo - pad
+                self.plot_y_max = hi + pad
+            self.plot_horizon = f"{run.total_steps:,} steps"
+            best = self._best_candidate_unlocked()
+            if best is not None:
+                self.headline_result = f"{best.name} {best.primary_fmt}"
+            if ev.get("delta"):
+                self.headline_delta = str(ev["delta"])
 
         if isinstance(ev.get("matrix_2d"), dict):
             m = ev["matrix_2d"]
@@ -936,33 +983,6 @@ class TUIStore:
             return None
         return min(scored, key=lambda r: r.primary_val if self.plot_lower_is_better
                    else -r.primary_val)
-
-    def _refresh_fallback_matrix_unlocked(self) -> None:
-        if self.matrix.values:
-            return
-        rows = [f"F{f.idx}" for f in self.fronts[:5]] or ["F1", "F2", "F3", "F4"]
-        while len(rows) < 4:
-            rows.append(f"R{len(rows)+1}")
-        vals: List[List[float]] = []
-        sums: List[str] = []
-        for i, _ in enumerate(rows[:5]):
-            prog = self.fronts[i].progress_ratio if i < len(self.fronts) else 0.25
-            row = [min(1.0, max(0.15, prog * f)) for f in (0.6, 0.75, 0.85, 0.95, 1.0)]
-            vals.append(row)
-            sums.append(f"{row[-1]:.2f}")
-        self.matrix = Matrix2DState(
-            title="Pareto Readiness",
-            bound_label="[4-Axis]",
-            col_headers=["SUB", "COV", "DSC", "CAL", "VER"],
-            summary_header="score",
-            row_labels=rows[:5],
-            values=vals,
-            row_summaries=sums,
-            vmin=0.0,
-            vmax=1.0,
-            scale_min_label="0.0",
-            scale_max_label="1.0 verified",
-        )
 
     def _resolve_front_idx_unlocked(self, front_handle: str, cwd: str) -> int:
         if front_handle:

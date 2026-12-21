@@ -56,7 +56,7 @@ Never seal a design that tests a mechanism only inside forgiving, sub-saturation
 </validation_controls_and_resolving_power>
 
 <analysis_fixed_before_results>
-Decide how the numbers and diagnostics will be read before they exist. Fix the subset, aggregation, exclusions, missing-value treatment, intermediate diagnostics, comparisons and uncertainty estimates wherever post-hoc choices could bias the reading. Name success, refutation and inconclusive outcomes. An analysis chosen after seeing the data is a choice the data made.
+Decide how the numbers and diagnostics will be read before they exist. Fix the subset, aggregation, exclusions, missing-value treatment, intermediate diagnostics, comparisons and uncertainty estimates wherever post-hoc choices could bias the reading. Name success, refutation and inconclusive outcomes. Specify the exact visualization form that honestly tests the mechanism (for example, crossover/phase curves, paired-seed error-bar plots, residual distributions, Pareto frontiers, structural graphs, or 2D sweeps — never prescribing a generic heatmap) so Coder picks the appropriate library and renders real evidence. An analysis chosen after seeing the data is a choice the data made.
 </analysis_fixed_before_results>
 
 <auditable_design>

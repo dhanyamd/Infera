@@ -68,8 +68,14 @@ def compute_edit_diff_stats(old_text: str, new_text: str, path_label: str = "") 
     return f"(+{added}/-{removed})", "\n".join(diff[:80])
 
 
-def parse_telemetry_line(line: str, *, default_exp: str = "exp-live", front_idx: int = 1) -> Optional[Dict[str, Any]]:
-    """Parse either a JSON telemetry line or plain-text metric output into ``telemetry_tick``."""
+def parse_telemetry_line(
+    line: str,
+    *,
+    default_exp: str = "exp-live",
+    front_idx: int = 1,
+    base_dir: Optional[Path] = None,
+) -> Optional[Dict[str, Any]]:
+    """Parse either a JSON telemetry/visual line or plain-text metric output into ``telemetry_tick``."""
     s = line.strip()
     if not s:
         return None
@@ -77,10 +83,23 @@ def parse_telemetry_line(line: str, *, default_exp: str = "exp-live", front_idx:
         try:
             obj = json.loads(s)
             if isinstance(obj, dict) and any(
-                k in obj for k in ("primary", "loss", "val_loss", "step", "matrix_2d", "sharpe", "ic50", "droop")
+                k in obj
+                for k in (
+                    "primary", "loss", "val_loss", "step", "matrix_2d",
+                    "sharpe", "ic50", "droop", "visual_path", "image_path",
+                    "figure_path", "plot_path", "svg_path", "svg",
+                    "text_panels", "view",
+                )
             ):
                 ev: Dict[str, Any] = {"type": "telemetry_tick", "front_idx": int(obj.get("front_idx") or front_idx)}
                 ev.update(obj)
+                if base_dir is not None:
+                    for key in ("visual_path", "image_path", "figure_path", "plot_path", "svg_path"):
+                        raw_p = str(ev.get(key) or "").strip()
+                        if raw_p and not Path(raw_p).is_absolute():
+                            cand = (base_dir / raw_p).resolve()
+                            if cand.is_file():
+                                ev[key] = str(cand)
                 if "primary" not in ev:
                     for key in ("val_loss", "loss", "droop", "ic50", "sharpe"):
                         if key in obj:
@@ -367,11 +386,11 @@ class SessionStreamTailer:
             found.append(direct)
         try:
             for p in self.cwd.glob("*.jsonl"):
-                if p != direct and "telemetry" in p.name.lower():
+                if p != direct and ("telemetry" in p.name.lower() or "visual" in p.name.lower()):
                     found.append(p)
             # Sandbox run directories: <cwd>/**/<run>/_stdout.log
             for pattern in ("*/_stdout.log", "*/*/_stdout.log",
-                            "*/telemetry.jsonl", "*/out/metrics.jsonl"):
+                            "*/telemetry.jsonl", "*/visuals.jsonl", "*/out/metrics.jsonl"):
                 for p in self.cwd.glob(pattern):
                     if p.is_file() and p not in found:
                         found.append(p)
@@ -404,7 +423,9 @@ class SessionStreamTailer:
             else:
                 exp = f"exp-{self.cwd.name[-6:]}"
             for ln in chunk.splitlines():
-                tick = parse_telemetry_line(ln, default_exp=exp, front_idx=self.front_idx)
+                tick = parse_telemetry_line(
+                    ln, default_exp=exp, front_idx=self.front_idx, base_dir=path.parent
+                )
                 if tick is not None:
                     tick.setdefault("name", exp)
                     self._emit(tick)

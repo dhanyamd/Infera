@@ -26,7 +26,14 @@ from textual.app import ComposeResult
 from textual.widget import Widget
 from textual.widgets import Static
 
-from lab.tui.state import GraphEdgeArrow, GraphNodeBox, LiveRunItem, Matrix2DState, TUIStore
+from lab.tui.state import (
+    GraphEdgeArrow,
+    GraphNodeBox,
+    LiveRunItem,
+    Matrix2DState,
+    TUIStore,
+    VisualArtifactState,
+)
 
 
 _HEATMAP_STOPS: Tuple[str, ...] = (
@@ -153,6 +160,34 @@ def render_svg_to_pil(svg: str, *, zoom: float = 1.5) -> PILImage.Image:
     )
     img = PILImage.open(io.BytesIO(png_bytes))
     return img.convert("RGB") if img.mode != "RGB" else img
+
+
+def load_visual_to_pil(visual: VisualArtifactState, *, zoom: float = 1.5) -> Optional[PILImage.Image]:
+    """Load any figure/diagram emitted by an experiment (`.png`, `.svg`, inline SVG, etc.)."""
+    if visual.svg.strip():
+        try:
+            return render_svg_to_pil(visual.svg, zoom=zoom)
+        except Exception:
+            return None
+    if not visual.path:
+        return None
+    p = Path(visual.path)
+    if not p.is_file():
+        return None
+    if p.suffix.lower() == ".svg":
+        try:
+            return render_svg_to_pil(p.read_text(encoding="utf-8", errors="replace"), zoom=zoom)
+        except Exception:
+            return None
+    try:
+        img = PILImage.open(p)
+        if img.mode in ("RGBA", "LA") or (img.mode == "P" and "transparency" in img.info):
+            rgba = img.convert("RGBA")
+            bg = PILImage.new("RGBA", rgba.size, (5, 6, 7, 255))
+            return PILImage.alpha_composite(bg, rgba).convert("RGB")
+        return img.convert("RGB") if img.mode != "RGB" else img
+    except Exception:
+        return None
 
 
 def _fmt_step_k(val: float) -> str:
@@ -532,13 +567,17 @@ class DynamicChartWidget(Widget):
 
     def __init__(
         self,
-        svg_builder: Callable[[], str],
+        svg_builder: Optional[Callable[[], str]] = None,
         *,
+        pil_builder: Optional[Callable[[], Optional[PILImage.Image]]] = None,
+        sig_builder: Optional[Callable[[], str]] = None,
         zoom: float = 2.0,
         widget_id: Optional[str] = None,
     ) -> None:
         super().__init__(id=widget_id)
         self._svg_builder = svg_builder
+        self._pil_builder = pil_builder
+        self._sig_builder = sig_builder
         self._zoom = zoom
         self._img_cls = _probe_tty_image_widget()
         self._inner: Optional[Widget] = None
@@ -565,19 +604,27 @@ class DynamicChartWidget(Widget):
             self._apply_pil(self._last_pil)
 
     def request_redraw(self, *, force: bool = False) -> None:
-        """Rasterize the latest SVG in a worker thread and swap the buffer on UI thread."""
-        svg = self._svg_builder()
-        if not force and svg == self._last_svg:
+        """Rasterize the latest SVG or custom image in a worker thread and swap cleanly."""
+        svg = self._svg_builder() if self._svg_builder is not None else ""
+        sig = self._sig_builder() if self._sig_builder is not None else svg
+        if not force and sig == self._last_svg:
             return
-        self._last_svg = svg
+        self._last_svg = sig
         zoom = self._zoom
 
-        def _work() -> PILImage.Image:
-            return render_svg_to_pil(svg, zoom=zoom)
+        def _work() -> Optional[PILImage.Image]:
+            if self._pil_builder is not None:
+                custom = self._pil_builder()
+                if custom is not None:
+                    return custom
+            if svg:
+                return render_svg_to_pil(svg, zoom=zoom)
+            return None
 
         def _apply_on_main() -> None:
             img = _work()
-            self.app.call_from_thread(self._apply_pil, img)
+            if img is not None:
+                self.app.call_from_thread(self._apply_pil, img)
 
         self.run_worker(_apply_on_main, thread=True, exclusive=True, group=self.id or "chart")
 

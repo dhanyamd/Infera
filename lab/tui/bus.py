@@ -35,7 +35,7 @@ from pathlib import Path
 import queue
 import threading
 import time
-from typing import Any, Callable, Dict, Iterator, List, Optional
+from typing import Any, Callable, Dict, Iterator, List, Optional, Tuple
 
 __all__ = ["EventBus", "pump_into"]
 
@@ -110,6 +110,37 @@ class EventBus:
         except OSError:
             return out
         return out
+
+    def tail_spool(self, offset: int = 0) -> Tuple[List[Dict[str, Any]], int]:
+        """Read complete JSONL records appended to the spool after ``offset``."""
+        if self._spool is None or not self._spool.is_file():
+            return [], 0
+        out: List[Dict[str, Any]] = []
+        try:
+            size = self._spool.stat().st_size
+            pos = 0 if size < offset else max(0, offset)
+            with self._spool.open("rb") as fh:
+                fh.seek(pos)
+                chunk = fh.read()
+        except OSError:
+            return out, offset
+        if not chunk:
+            return out, pos
+        last_nl = chunk.rfind(b"\n")
+        if last_nl < 0:
+            return out, pos
+        consumed = chunk[: last_nl + 1]
+        for raw in consumed.decode("utf-8", errors="replace").splitlines():
+            line = raw.strip()
+            if not line:
+                continue
+            try:
+                event = json.loads(line)
+            except ValueError:
+                continue
+            if isinstance(event, dict):
+                out.append(event)
+        return out, pos + last_nl + 1
 
     def drain(self, limit: int = 2000) -> Iterator[Dict[str, Any]]:
         """Yield every event queued so far, without blocking."""

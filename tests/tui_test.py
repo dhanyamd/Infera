@@ -308,3 +308,38 @@ def test_session_stream_tailer_parses_sagent_thinking_toolcall_and_telemetry(tmp
     assert any(e["type"] == "telemetry_tick" and abs(e["primary"] - 2.148) < 1e-6 for e in events)
 
 
+def test_no_fake_fallback_heatmap_and_arbitrary_visual_libraries(tmp_path: Path) -> None:
+    from types import SimpleNamespace
+    from PIL import Image as PILImage
+    from lab.tui.charts import load_visual_to_pil
+
+    store = TUIStore()
+    store.hydrate_from_knowledge(SimpleNamespace(
+        records=(
+            {"id": "Issue#1", "kind": "Issue", "title": "Placement crossover", "status": "active"},
+        ),
+        edges=(),
+    ))
+    assert not store.matrix.values
+    assert "matrix" not in store.results_available()
+
+    fig_path = tmp_path / "crossover.png"
+    PILImage.new("RGB", (320, 180), (14, 22, 36)).save(fig_path)
+
+    tick = parse_telemetry_line(
+        '{"visual_path": "crossover.png", "title": "Span/Window Crossover", "library": "matplotlib"}',
+        base_dir=tmp_path,
+    )
+    assert tick is not None and tick["visual_path"] == str(fig_path.resolve())
+    store.ingest_event(tick)
+
+    avail = store.results_available()
+    assert "visual" in avail
+    assert "matrix" not in avail
+    assert store.visual.title == "Span/Window Crossover"
+    assert store.visual.subtitle == "matplotlib"
+    loaded = load_visual_to_pil(store.visual)
+    assert loaded is not None and loaded.size == (320, 180)
+
+
+

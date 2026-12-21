@@ -206,6 +206,11 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         help="Launch the full-screen 12.5Hz interactive Infera Discovery TUI (terminal).",
     )
     parser.add_argument(
+        "--watch",
+        action="store_true",
+        help="Attach --tui read-only to a running campaign's .infera-bus.jsonl spool.",
+    )
+    parser.add_argument(
         "--demo",
         action="store_true",
         help="Run the interactive multi-domain live TUI showcase (zero paid API calls).",
@@ -357,6 +362,18 @@ def main(argv: list[str] | None = None) -> int:
             f"{args.cli.upper()} ({args.model or 'default'}) · "
             f"{'Modal GPU' if getattr(args, 'gpu', '') == 'modal' else 'Local Sandbox'}"
         )
+        if getattr(args, "watch", False):
+            app = InferaTUIApp(
+                store=store,
+                demo_mode=False,
+                bus=bus,
+                watch_bus=True,
+            )
+            try:
+                app.run()
+            finally:
+                bus.close()
+            return 0
         bench.on_event = bus.publish
         bench.front_gate = store.request_front_approval
         bench.pause_event = pause_ev
@@ -407,26 +424,33 @@ def main(argv: list[str] | None = None) -> int:
             bus.close()
         return 0
 
-    campaign_result = campaign.run(
-        bench,
-        snapshot=snapshot,
-        workdir=str(workdir),
-        rounds=args.rounds,
-        turns=args.turns,
-        task=args.task,
-        earned=initial_earned,
-        seed=args.seed,
-        reliability=args.reliability,
-        resume=resume_handles,
-        resume_role=getattr(args, "resume_role", "RESEARCHER"),
-        resume_literature=bool(getattr(args, "resume_literature", False)),
-        resume_executed=bool(getattr(args, "resume_executed", False)),
-        resume_reviewed=bool(getattr(args, "resume_reviewed", False)),
-        resume_carried=resume_carried,
-        resume_carried_from=getattr(args, "resume_carried_from", ""),
-        autonomy=args.autonomy,
-        reader_model=getattr(args, "reader_model", ""),
-    )
+    from lab.tui.bus import EventBus
+
+    headless_bus = EventBus.from_env(workdir)
+    bench.on_event = headless_bus.publish
+    try:
+        campaign_result = campaign.run(
+            bench,
+            snapshot=snapshot,
+            workdir=str(workdir),
+            rounds=args.rounds,
+            turns=args.turns,
+            task=args.task,
+            earned=initial_earned,
+            seed=args.seed,
+            reliability=args.reliability,
+            resume=resume_handles,
+            resume_role=getattr(args, "resume_role", "RESEARCHER"),
+            resume_literature=bool(getattr(args, "resume_literature", False)),
+            resume_executed=bool(getattr(args, "resume_executed", False)),
+            resume_reviewed=bool(getattr(args, "resume_reviewed", False)),
+            resume_carried=resume_carried,
+            resume_carried_from=getattr(args, "resume_carried_from", ""),
+            autonomy=args.autonomy,
+            reader_model=getattr(args, "reader_model", ""),
+        )
+    finally:
+        headless_bus.close()
 
     print("\n═════════════════════════════════════════════════════════════════")
     print("                   CAMPAIGN FINAL REPORT                         ")
