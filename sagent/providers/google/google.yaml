@@ -91,6 +91,19 @@ models:
     cache_write_1h: 0.0
     cache_read: 0.075
 
+- model_id: gemini-helium-4.0
+  wire_model_id: gemini-4-helium
+  profile: levels_xhigh
+  knowledge_cutoff: '2026-03-01'
+  limits: *gemini_4
+  prices:
+  - service_tier: auto
+    request: 1.5
+    response: 7.5
+    cache_write: 0.0
+    cache_write_1h: 0.0
+    cache_read: 0.075
+
 # Implicit caching only; the introductory rates double on 2026-12-01.
 - model_id: gemini-carbon-4.0
   wire_model_id: gemini-4-carbon

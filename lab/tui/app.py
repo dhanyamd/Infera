@@ -1142,7 +1142,7 @@ class InferaTUIApp(App[None]):
         else:
             if blk.tools:
                 rows = []
-                for t in blk.tools[-4:]:
+                for t in blk.tools[-6:]:
                     pfx = "edit>" if t.kind == "edit" else ("bash$" if t.kind == "bash" else "tool>")
                     bhex = _COLOR_HEX.get(t.right_color, "#8E95A3")
                     row_kids: List[object] = [

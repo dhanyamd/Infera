@@ -60,7 +60,7 @@ from sagent.types import AsyncResource
 
 if TYPE_CHECKING:
     from asyncio.subprocess import Process
-    from collections.abc import AsyncIterator, Iterator, Sequence
+    from collections.abc import AsyncIterator, Iterator, Mapping, Sequence
     from types import ModuleType
 
     from sagent.journal.types import SessionRecord
@@ -583,7 +583,7 @@ class _Claude:
         """
         if (
             started_with != self.started_with
-            or tuple(records[: len(self.seen)]) != self.seen
+            or not _same_seen(self.seen, records)
         ):
             return None
         # Usage and settings records are ours alone; the model never sees them.
@@ -704,9 +704,20 @@ class _Claude:
             raise ValueError("claude was started without stdout")
         # The window last reported, and when it resets, as the API's headers say.
         unified: dict[str, str] = {}
+        loop = asyncio.get_running_loop()
+        quiet_sec = 180.0
+        deadline = loop.time() + quiet_sec
         while True:
-            # A model that goes quiet this long has dropped the turn.
-            raw = await asyncio.wait_for(stdout.readline(), timeout=600.0)
+            remaining = deadline - loop.time()
+            if remaining <= 0:
+                raise DisconnectedError(f"claude went quiet for {quiet_sec:g} seconds")
+            # A model that goes quiet this long without stream progress has stalled.
+            try:
+                raw = await asyncio.wait_for(stdout.readline(), timeout=remaining)
+            except TimeoutError as exc:
+                raise DisconnectedError(
+                    f"claude went quiet for {quiet_sec:g} seconds"
+                ) from exc
             if not raw:
                 message = await cli_exit_message(
                     "claude stdout closed before its answer",
@@ -730,6 +741,7 @@ class _Claude:
             )
             chunk = reader.feed(inner)
             if chunk is not None:
+                deadline = loop.time() + quiet_sec
                 yield chunk
             # It now waits on the held calls, which the caller runs.
             if (
@@ -813,6 +825,37 @@ def _transcript(records: Sequence[SessionRecord]) -> list[str]:
             case _:
                 continue
     return lines
+
+
+def _same_seen(
+    seen: Sequence[SessionRecord],
+    records: Sequence[SessionRecord],
+) -> bool:
+    """Return whether ``records`` starts with ``seen``, ignoring post-reply stamps."""
+    if len(records) < len(seen):
+        return False
+    return all(_same_record(a, b) for a, b in zip(seen, records, strict=False))
+
+
+def _same_record(a: SessionRecord, b: SessionRecord) -> bool:
+    if a == b:
+        return True
+    if type(a) is not type(b):
+        return False
+    if isinstance(a, Thinking) and isinstance(b, Thinking):
+        return replace(a, prefix_digest="") == replace(b, prefix_digest="")
+    if isinstance(a, ToolCall) and isinstance(b, ToolCall):
+        return (
+            a.call_id == b.call_id
+            and a.name == b.name
+            and a.arguments == b.arguments
+            and _unstamped(a.extra) == _unstamped(b.extra)
+        )
+    return False
+
+
+def _unstamped(extra: Mapping[str, object]) -> dict[str, object]:
+    return {k: v for k, v in extra.items() if k not in ("$summary", "$display")}
 
 
 def _ours(call: ToolCall) -> ToolCall:

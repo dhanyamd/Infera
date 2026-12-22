@@ -623,11 +623,19 @@ class TUIStore:
             self.live = True
             self._apply_view_payload_unlocked(event)
             if etype == "round_start":
+                # Drop stale interrupted / quota-failed blocks so restarted rounds stay readable.
+                kept: List[AgentBlock] = []
                 for prev in self.blocks:
-                    if prev.active:
-                        prev.active = False
-                        if not prev.meta_right:
-                            prev.meta_right = "interrupted"
+                    low_narr = (prev.narrative or "").lower()
+                    if (
+                        prev.active
+                        or prev.meta_right == "interrupted"
+                        or "usage limit was reached" in low_narr
+                        or "refused twice" in low_narr
+                    ):
+                        continue
+                    kept.append(prev)
+                self.blocks = kept
                 self._block_alias.clear()
                 rnum = int(event.get("round", 1))
                 rtotal = int(event.get("rounds", rnum))
@@ -698,6 +706,10 @@ class TUIStore:
                         if role in ("CLUSTER_READER", "READER")
                         else ""
                     )
+                    if role == "CODER":
+                        for prev_b in self.blocks:
+                            if prev_b.role == "CODER:DRAFT" and prev_b.front_idx == fidx and not prev_b.active:
+                                prev_b.collapsed = True
                     self.blocks.append(
                         AgentBlock(
                             block_id=bid,
@@ -715,15 +727,18 @@ class TUIStore:
 
             elif etype == "agent_thought":
                 bid = str(event.get("cwd") or "")
-                subj = str(event.get("subject") or "").strip()
+                subj = " ".join(str(event.get("subject") or "").split()).strip()
                 blk = self._find_block_unlocked(bid)
                 if blk and subj:
                     blk.thinking_label = subj[:72]
-                    if blk.active:
+                    if blk.active and len(subj) >= 16:
+                        bullet = f"• {subj}"
                         lines = [ln for ln in (blk.narrative or "").splitlines() if ln.strip()]
-                        if not lines or lines[-1] != subj:
-                            lines.append(subj)
-                        blk.narrative = "\n".join(lines[-3:])[:340]
+                        if lines and lines[-1][:22].lower() == bullet[:22].lower():
+                            lines[-1] = bullet
+                        elif not lines or lines[-1] != bullet:
+                            lines.append(bullet)
+                        blk.narrative = "\n".join(lines[-6:])
                     self.version += 1
 
             elif etype == "agent_tool":
@@ -738,10 +753,10 @@ class TUIStore:
                         file_path=str(event.get("file_path") or ""),
                         diff_text=str(event.get("diff_text") or ""),
                     )
-                    if not blk.tools or blk.tools[-1].text != item.text:
+                    if not any(t.text == item.text for t in blk.tools[-4:]):
                         blk.tools.append(item)
-                        if len(blk.tools) > 16:
-                            blk.tools = blk.tools[-16:]
+                        if len(blk.tools) > 24:
+                            blk.tools = blk.tools[-24:]
                     self.version += 1
 
             elif etype in ("telemetry_tick", "visual", "figure"):
@@ -845,18 +860,22 @@ class TUIStore:
             self.version += 1
         panels = ev.get("text_panels")
         if isinstance(panels, list):
+            fresh: List[Tuple[str, str, str]] = []
             for item in panels:
                 if not isinstance(item, dict):
                     continue
                 body = str(item.get("body") or item.get("text") or "").strip()
                 if not body:
                     continue
-                self.text_panels.append((
+                fresh.append((
                     str(item.get("accent") or "sky"),
                     str(item.get("label") or "RESULT"),
-                    body,
+                    body[:320],
                 ))
-            self.text_panels = self.text_panels[-24:]
+            if fresh:
+                self.text_panels = fresh[-4:]
+                if self.headline_result == "Initializing...":
+                    self.headline_result = "Awaiting CODER telemetry"
             self.version += 1
 
     def _ingest_telemetry_unlocked(self, ev: Dict[str, Any]) -> None:

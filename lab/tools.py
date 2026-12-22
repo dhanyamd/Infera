@@ -389,7 +389,9 @@ class Bench:
         is_coder = role == "CODER" or role.startswith("CODER:")
         if is_coder and self.coder_cli and self.coder_adapter is not None:
             raw_model = self.coder_model if model is None else model
-            if not raw_model and self.cli == "claude" and self.coder_cli == "sagent":
+            if not raw_model and self.coder_cli == self.cli and self.model:
+                raw_model = self.model
+            elif not raw_model and self.cli == "claude" and self.coder_cli == "sagent":
                 if self.model:
                     raw_model = self.model
                 elif not os.environ.get("ANTHROPIC_API_KEY"):
@@ -655,7 +657,11 @@ class Bench:
                 argv += ["--model", effective_model]
             effective_sagent_thinking = self.thinking if thinking is None else thinking
             if effective_sagent_thinking > 0:
-                effort = "medium" if effective_sagent_thinking <= 4096 else "high"
+                effort = (
+                    "low" if effective_sagent_thinking <= 1024
+                    else "medium" if effective_sagent_thinking <= 4096
+                    else "high"
+                )
                 argv += ["--effort", effort]
             if tools is not None:
                 parsed_tools = [t for t in re.split(r"[\s,]+", tools.strip()) if t]
@@ -714,6 +720,7 @@ class Bench:
                             cwd=cwd,
                             env=child_env,
                             timeout=timeout or self.timeout,
+                            emit_tool_labels=(tailer is None),
                         )
                     else:
                         done = subprocess.run(
@@ -736,9 +743,13 @@ class Bench:
                     session_id_hint=session_id_hint, session_path_hint=session_path_hint,
                     tools_disabled=tools_disabled)
                 if attempt < 2 and session.exhausted:
-                    wait_match = re.search(r"\((\d+)s\)", session.exhausted)
+                    wait_match = re.search(
+                        r"\((\d+)s\)|retry in (\d+(?:\.\d+)?)s",
+                        session.exhausted,
+                        re.IGNORECASE,
+                    )
                     if wait_match:
-                        wait_s = int(wait_match.group(1))
+                        wait_s = int(float(wait_match.group(1) or wait_match.group(2)))
                         if 0 < wait_s <= 90:
                             time.sleep(min(wait_s + 5, 95))
                             continue
@@ -761,6 +772,7 @@ class Bench:
         cwd: Path,
         env: Mapping[str, str],
         timeout: int,
+        emit_tool_labels: bool = True,
     ) -> Tuple[str, str, int]:
         """Run ``sagent`` in ``stream-json`` mode, forwarding live thoughts/tools to ``on_event``."""
         from lab.tui.stream import classify_tool_call
@@ -859,6 +871,8 @@ class Bench:
                                     self.emit({"type": "agent_tool", "cwd": cwd_str, **ev})
                     elif desc == "text/x-tool-label":
                         _flush_thought(force=True)
+                        if not emit_tool_labels:
+                            continue
                         lbl = " ".join(content.split())
                         if lbl:
                             low = lbl.lower()
@@ -1205,7 +1219,11 @@ def _hit_the_limit(payload: Mapping[str, Any], raw: str) -> str:
             or re.search(r'"apiErrorStatus"\s*:\s*429', raw))
     if not looks_like:
         return ""
-    for marker in ("5-hour limit", "session limit", "usage limit", "rate limit", "hit your limit"):
+    for marker in (
+        "5-hour limit", "session limit", "usage limit",
+        "rate limit", "hit your limit", "retry in",
+        "exceeded your current quota",
+    ):
         at = lower_raw.find(marker)
         if at != -1:
             return " ".join(raw[max(0, at - 40):at + 120].split())

@@ -68,16 +68,18 @@ Running is not correctness. An implementation artifact, silent fallback, distrib
 <filing_what_you_ran>
 Invoke the `trax` skill before your first write (`trax <kind> help` wins over memory). File the Experiment with the exact configuration, observed outcome and CodeChange commits. Record negative and inconclusive outcomes with faithful signed `valence` as readily as supporting ones. Put `--as` with your role name on every write, file rows before edges pointing at them, and cite by Kind#number handles.
 
-You do not settle the final interpretation. After execution, ask the Critic for one independent review of this front's code and observed result; the Scientist integrates only what survives. `done` ends your turn.
+You do not settle the final interpretation. After execution, ask the Critic for one independent review of this front's code and observed result; the Scientist integrates only what survives. `done` ends your turn. Never end your turn with a plain-text status update while a background command is running; wait for execution to finish, file the Experiment, and only then submit `StructuredOutput`.
 </filing_what_you_ran>
 """
 
 
 _DRAFT_CHARTER = (
-    "You are drafting a standalone core-check Python script. You have NO tools "
-    "or shell access in this step: NEVER emit <invoke>, <tool_call>, <tool_use>, "
-    "or <tool_result> XML blocks, and NEVER narrate or simulate running commands. "
-    "Output ONLY raw executable Python code (<30s runtime) with no fences and no prose."
+    "You are drafting a minimal (<60 line, <10s CPU) core-check Python script. "
+    "You have NO tools or shell access in this step: NEVER emit <invoke>, "
+    "<tool_call>, <tool_use>, or <tool_result> XML blocks, and NEVER narrate or "
+    "run multi-config sweeps here (full sweeps happen in the main CODER turn). "
+    "Output ONLY raw executable Python checking basic shapes, chance floor, and "
+    "one quick forward/backward step, with no fences and no prose."
 )
 
 
@@ -93,22 +95,19 @@ def _has_simulated_tool_xml(text: str) -> bool:
 def _verified(bench: Bench, box: Sandbox, knowledge: Knowledge, plan: str,
               workdir: str, *, autonomy: Optional[str] = None
               ) -> tuple[Session, Optional[Run], Sandbox]:
+    scope = [f"THE DESIGN:\n\n{plan}"] if plan.strip() else [knowledge.render()]
     asked = "\n".join([
-        knowledge.render(), "",
-        "THE DESIGN:", "", plan, "",
+        *scope, "",
         box.describe(), "",
-        "Write the core claim-bearing computation cleanly — loading or staging "
-        "authentic inputs as needed — and verify its mathematical logic, boundary "
-        "checks, and intermediate diagnostics before scaling up to the full "
-        "empirical sweep. Print the key intermediate values as well as the "
-        "final one so any structural flaw or proxy defect is caught immediately.",
+        "Write ONLY a minimal (<60 line, <10s CPU) core-check Python script "
+        "verifying tensor shapes, chance floor / known-answer bounds, and one "
+        "minimal forward/backward step. Do NOT write multi-config sweeps or "
+        "multi-seed loops here (the tool-enabled CODER turn builds those next).",
         "",
         "Do not call tools or run shell commands in this draft step — output "
-        "executable Python only (under 30s runtime; if the target experiment "
-        "uses another language or simulator, invoke/compile or validate its "
-        "minimal harness via subprocess). No fences, no explanation.",
+        "executable Python only (<10s runtime). No fences, no explanation.",
     ])
-    draft_thinking = min(4096, getattr(bench, "thinking", 12000) or 4096)
+    draft_thinking = min(1024, getattr(bench, "thinking", 12000) or 1024)
     draft = bench.ask("CODER:draft", asked, workdir, charter=_DRAFT_CHARTER,
                       autonomy=autonomy, tools="", thinking=draft_thinking)
     code = _unfenced(draft.answer)

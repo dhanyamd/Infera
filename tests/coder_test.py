@@ -93,6 +93,6 @@ def test_draft_uses_minimal_no_tool_charter_and_skips_simulated_tool_xml(tmp_pat
     draft_kw = seen_kw[0]
     assert draft_kw["role"] == "CODER:draft"
     assert draft_kw["tools"] == ""
-    assert draft_kw["thinking"] == 4096
+    assert draft_kw["thinking"] == 1024
     assert "NEVER emit <invoke>" in draft_kw["charter"]
     assert not any(m.kind == "SandboxRun" for m in sess.moves)

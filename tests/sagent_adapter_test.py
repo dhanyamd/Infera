@@ -313,3 +313,81 @@ def test_simulated_tool_calls_without_real_execution_fail_and_sagent_quota_detec
     quota_sess = bench.ask("CODER", "run x", str(tmp_path), charter="C")
     assert quota_sess.failed is True
     assert "5-hour limit reached" in quota_sess.exhausted
+
+
+def test_anthropic_cli_unseen_ignores_post_reply_stamps() -> None:
+    import datetime
+    from treekle import immutable
+    from sagent.journal.types import Thinking, ToolCall, ToolMessage
+    from sagent.providers.anthropic.cli import _Claude
+
+    user = UserMessage(content="run")
+    thinking = Thinking(content="think", encrypted="sig", prefix_digest="")
+    call = ToolCall(call_id="c1", name="Bash", arguments=immutable({"command": "echo ok"}))
+    resp = SimpleNamespace(records=(thinking, call))
+    proc = SimpleNamespace()
+    claude = _Claude(proc, started_with=("cmd",))
+    claude.saw((user,), response=resp)
+
+    stamped_thinking = Thinking(content="think", encrypted="sig", prefix_digest="abc123")
+    stamped_call = ToolCall(
+        call_id="c1",
+        name="Bash",
+        arguments=immutable({"command": "echo ok"}),
+        timestamp=datetime.datetime(2026, 12, 22, 13, 39, 9, tzinfo=datetime.timezone.utc),
+        extra=immutable({"$summary": "echo ok", "$display": "bash"}),
+    )
+    result = ToolMessage(call_id="c1", state="done", stdout=("ok\n",))
+
+    unseen = claude.unseen((user, stamped_thinking, stamped_call, result), started_with=("cmd",))
+    assert unseen == [result]
+
+    tampered_call = ToolCall(call_id="c1", name="Bash", arguments=immutable({"command": "echo NO"}))
+    assert claude.unseen((user, stamped_thinking, tampered_call, result), started_with=("cmd",)) is None
+
+
+def test_anthropic_cli_read_ignores_non_chunk_stream_events_for_stall_deadline(monkeypatch) -> None:
+    import asyncio
+    from sagent.model.exceptions import DisconnectedError
+    from sagent.providers.anthropic import cli as anthropic_cli
+
+    lines = [
+        b'{"type":"rate_limit_event","rate_limit_info":{}}\n',
+        b'{"type":"stream_event","event":{"type":"ping"}}\n',
+    ]
+    idx = 0
+
+    class FakeStdout:
+        async def readline(self) -> bytes:
+            nonlocal idx
+            if idx < len(lines):
+                line = lines[idx]
+                idx += 1
+                await asyncio.sleep(0.01)
+                return line
+            await asyncio.sleep(1.0)
+            return b""
+
+    class FakeReader:
+        stop_reason = ""
+
+        def feed(self, event):
+            return None
+
+    claude = anthropic_cli._Claude(SimpleNamespace(stdout=FakeStdout()), started_with=("cmd",))
+    orig_wait_for = asyncio.wait_for
+
+    async def fast_wait_for(coro, timeout):
+        return await orig_wait_for(coro, timeout=min(timeout, 0.05))
+
+    monkeypatch.setattr(asyncio, "wait_for", fast_wait_for)
+
+    async def _run() -> None:
+        try:
+            async for _ in claude.read(FakeReader()):
+                pass
+            raise AssertionError("expected DisconnectedError")
+        except DisconnectedError as exc:
+            assert "went quiet" in str(exc)
+
+    asyncio.run(_run())

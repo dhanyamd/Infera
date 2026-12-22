@@ -100,15 +100,21 @@ async def retried[T](
         except RateLimitedError as failure:
             # The hold or cooldown is the backoff: the next admission sits it out.
             await _limited(gate, key, failure)
-            if attempt == retries or failure.retry_after_sec > 30.0:
+            if (
+                attempt == retries
+                or getattr(failure, "limit", "")
+                or failure.retry_after_sec > 75.0
+            ):
                 raise
             attempt += 1
             continue
         except RetryableError as failure:
             await asyncio.to_thread(gate.release_probe, key)
-            if attempt == retries or failure.retry_after_sec > 30.0:
+            if attempt == retries or failure.retry_after_sec > 75.0:
                 raise
-            await asyncio.sleep(max(failure.retry_after_sec, 0.5 * (1 << attempt)))
+            await asyncio.sleep(
+                min(max(failure.retry_after_sec, 2.0 * (1 << attempt)), 60.0),
+            )
             attempt += 1
             continue
         except BaseException:
