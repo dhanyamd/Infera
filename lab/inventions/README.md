@@ -56,3 +56,23 @@ Three distinct LLM training inventions discovered autonomously by Infera and ver
 
 ### Why All Three Together Matter for ML
 Across optimizer memory (`Fluon`), gradient stabilization (`EMA-Aligned-Clip`), and output-head geometry (`RO_BOUNDED`), each discovery eliminates a core training compromise once treated as unavoidable — delivering **4×–8× smaller optimizer state without accuracy loss**, **fewer spikes without starving rare gradients**, and **98.1% rare recall in pure `bfloat16`**.
+
+---
+
+## Audited ML Science Runs (Non-Invention / Open Frontiers)
+
+Not every autonomous research run produces a drop-in invention immediately — and Infera is explicitly built **not to fake a win when a control fails**. Below is the latest audited discovery front from the ML Science corpus (`http://127.0.0.1:8846`).
+
+### Hybrid SSM + Softmax Placement (`Issue#18` → `Issue#19`) — *Status: Diagnostic Finding Proven (`Belief#10`), Primary Hypothesis Untested*
+*Corpus records:* `Issue#18` (`stopped`), `Experiment#13` (`50/50` Modal T4 cells, `sha256: 664fe21b...`), `Artifact#9` (`CRITIC` audit), `Belief#10` (`proven`, `0.84`), `Issue#19` (`active` follow-up).
+
+- **The Problem Front (Why It Matters for ML):** Fast long-context hybrids (e.g., Jamba, Qwen3.5 / Gated DeltaNet stacks) mix cheap `O(L)` linear/SSM layers with a tiny budget (1–2 layers) of expensive `O(L²)` full-softmax attention layers. Recent literature contradicts itself on **where** to spend those softmax layers — *early* (`compute-then-carry`) vs *middle/late* (`carry-then-spend`). `Issue#18` tested whether the span-to-window ratio `ρ = g/W` triggers a sign flip between the two regimes.
+- **What Was Actually Discovered (`Belief#10` — Narrow Diagnostic Finding, *Not* a New Architecture):**
+  - On an 8-layer `d_model=64` hybrid (1 softmax + 7 pure-torch `GatedDeltaNet` layers, `485,900` params, `512` state bytes, `L=128`, `n_pairs=8`, `V=256`, `n=6` paired seeds, Modal T4), moving the single softmax layer from late (`d=7`) to early (`d=0`) flipped accuracy from global chance (`1/256 ≈ 0.0039`) to near the in-sequence ceiling at `W=96` (`0.0940/0.0876` vs `0.0037/0.0038`, `Δ = −0.0903/−0.0837`, `p = 0.03125`) and `W=128` (`0.1370/0.1330` vs `0.0039/0.0047`, `Δ = −0.1331/−0.1283`, `p = 0.03125`), with no flip at `W96_far` (`ρ = 1.109`). `W=24` (`p ≥ 0.50`) and the `R3` counting control (`early ≈ 0.485, late ≈ 0.483–0.487, p = 1.0`) stayed flat at chance.
+- **What the Independent `CRITIC` Caught (`Artifact#9` — Why This Was *Not* Claimed as a Breakthrough):**
+  - Values were sampled **with replacement** from `V=256`, creating duplicate-value bias (`P(≥1 dup) = 0.104577`) and an exact multinomial **key-blind Bayes-optimal ceiling of `0.138178`** (`CE = 2.060580`).
+  - Even the 8-layer `pure_softmax_ref` failed the sealed `>= 95%` NEAR recall gate, stopping at `0.1382/0.1343` (`val_loss = 2.2728`, `perm_eval = 0.1426/0.1350`). Because permuting key–value assignments left accuracy unchanged, the run measured **unordered value-set extraction**, *not* genuine key→value induction.
+  - Accordingly, `Issue#18` was **stopped** per its own positive-control rule, and `Belief#6` (`unproven`, `0.67`) was **not** falsified on genuine MQAR.
+- **Real ML Science Value & Next Step (`Issue#19`):**
+  - **Value demonstrated today:** Shows the autonomous loop enforces real scientific integrity — catching a subtle benchmark-design shortcut automatically instead of publishing a bogus claim against established prior art.
+  - **Target use cases once `Issue#19` solves genuine key→value recall** (sampling values *without replacement*, passing `>= 95%` pure-softmax gate with `perm_eval → ~1/N`, learnable `R3` control `> 85%`, `n ≥ 8` paired seeds): a principled layer-placement law telling labs building long-context coding/RAG/edge hybrid LLMs **exactly where to place their scarce softmax layers** without burning GPU-hours on blind trial-and-error.
