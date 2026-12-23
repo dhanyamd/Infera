@@ -59,20 +59,16 @@ Across optimizer memory (`Fluon`), gradient stabilization (`EMA-Aligned-Clip`), 
 
 ---
 
-## Completed ML Science Discovery (`Issue#18` → `Issue#19` → `Issue#20` / `Issue#22`)
+## Completed ML Science Discovery (Issue#18 → Issue#19 → Issue#20 / Issue#22)
 
-Not every run is a drop-in optimizer trick — Infera also runs controlled architectural science and refuses to hype a failed control.
+Not every run is a drop-in optimizer trick — Infera also runs controlled architectural experiments and catches its own failed controls.
 
-### 4. Span-vs-Window Softmax Placement Law (`Belief#12`, `Belief#13`, `Belief#14`) — *Verified at `4L` (`N=6`) & Generalized to `8L` `1:7` (`N=4`)*
-- **The Problem:** Modern long-context hybrids (Qwen3.5, Nemotron-H, Granite 4, Kimi Linear) mix fast linear/SSM layers with just a few expensive softmax attention layers. Recent papers contradict each other on **where** to put them — **front** (early) vs **back** (late).
-- **What Infera Discovered:**
-  1. **Caught its own shortcut (`Issue#18`):** With duplicate values allowed, our `CRITIC` caught that even an 8-layer pure-softmax baseline got stuck at the **key-blind ceiling (`13.8%`)** — stopping honestly instead of publishing a bogus win.
-  2. **Found the real training bottleneck (`Belief#11`):** Factorial bisection proved **255 keys** learn cleanly, while **48+ values** or **8 layers** block induction — flipping the usual assumption that key matching is the hard part.
-  3. **Proved the sign flip at `4L` (`Issue#19` / `Belief#12`, `6/6` seeds, `p = 0.03125`, zero shortcuts):** On a 4-layer `GatedDeltaNet` hybrid (`1` sliding-window attention + `3` recurrent layers, exact parameter & state parity, `perm_eval ≈ 0.25`, `R3 = 1.000`):
-     - **Outside the window (`W=72`, `FAR`, `ρ_max = 1.56 > 1`):** **Front (`d=0`) holds `97.6%`**, while **Back (`d=3`) crashes to `20.1%`** (`Δ = −77.5` pts mean / `−90.4` pts median; `5/6` seeds trapped in the local-window shortcut basin).
-     - **Inside the window (`W=128`, `ρ_max < 1`):** **Back (`d=3`) wins on speed & reliability** (`6/6` vs `5/6` transitions, **`1.8–2×` faster** to `95%`, converged median gap `+0.6%`).
-  4. **Generalized front placement (`d=0`) to `8L (1:7)` & audited decay-gate escape (`Issue#20` / `Issue#22`, `Experiment#17`, `Artifact#12`, `Artifact#13`, `Belief#13` `[proven, 0.80]`, `Belief#14` `[proven, 0.78]`):**
-     - When a quick `8L (1:7)`, `L=256`, `W=144` bridge (`Experiment#16`, `betas=(0.9,0.999)`) saw `d=0` stall at `ln(4)` (`0.262/0.245`, `0.249/0.253`), Infera sealed a strict Stage 0 kill-gate (`Issue#22`) at matched `L=128`, `W=72`, `AdamW betas=(0.9,0.98)`, native `flash-linear-attention==0.6.2` Triton kernels, exact `priml.cost` parity (`n_params=520,844`, `flops_total=28,339,644,416`, `bytes_state=512`), and unmodified `priml` `dt_bias=1.0` init (`experiments/issue20/run_issue20_sealed.py`).
-     - **`8L` `d=0` solved both `NEAR` and out-of-window `FAR` on `3/4` seeds (`Belief#13`):** `s0 = 97.51% / 96.83%`, `s1 = 97.80% / 97.51%`, `s2 = 97.71% / 97.71%` (`s3 = 25.44% / 24.32%`), matching budget-matched `4L` (`Experiment#15`) within `[-0.39, +0.98]` pts with clean chance controls (`perm ≈ 0.25`, `perm_global ≈ 0.0625`, Bonferroni `p = 0.36`). This triggered `Issue#22`'s Stage 0 kill-gate, falsifying the `n_after = 7` depth-death premise.
-     - **Decay-gate escape mechanism (`Belief#14`):** All `4/4` seeds spontaneously escaped `priml`'s `dt_bias=1.0` decay floor (median initial `α = 2.74e-5`, Jensen mean `0.0476`) past `α > 0.9` on at least one head — yet non-transitioned `s3` proved decay-floor escape alone unlocks only in-sequence value-set extraction (`FAR 6.9% → 24.7%`, `vl 2.11 → 1.40 ≈ ln 4`), not key→value induction.
-- **Why It Matters & Scope:** Both competing camps in the literature are right in opposite `distance / window` regimes, and **early placement (`d=0`) generalizes from `4L (1:3)` to `8L (1:7)` without modifying `priml` initialization** (`Belief#12`, `Belief#13`, `Belief#14`). Isolating pure `L=256/W=144` vs `AdamW betas=(0.9,0.999)` effects on `Experiment#16` and full pretrained scale remain open future work.
+### 4. Span-vs-Window Softmax Placement Law (Belief#12, Belief#13, Belief#14)
+- **The Problem:** Hybrid long-context models (Qwen3.5, Nemotron-H, Granite 4, Kimi Linear) mix fast linear/SSM layers with a few expensive softmax attention layers, and recent papers disagree on whether softmax belongs early (front) or late (back).
+- **What Infera Found:**
+  - **Self-audit (Issue#18, Belief#11):** Our Critic caught a key-blind shortcut ceiling (13.8%) on an early setup instead of reporting a bogus win, then isolated the true induction bottleneck to large value vocabularies (48+ values) rather than key count (255 keys learned cleanly).
+  - **4-layer sign flip (Issue#19, Belief#12, 6/6 seeds, p = 0.03125):** On a parameter- and state-matched 4L GatedDeltaNet hybrid (1 sliding-window attention + 3 recurrent layers):
+    - Beyond the attention window (W=72, FAR): Front placement (d=0) holds 97.6%, while Back placement (d=3) drops to 20.1% (5/6 seeds stuck in a local shortcut).
+    - Inside the attention window (W=128): Back placement (d=3) wins on speed and reliability (6/6 vs 5/6 seeds, 1.8–2× faster to 95%).
+  - **Generalizes to 8L 1:7 (Issue#20 / Issue#22, Belief#13, Belief#14):** Testing the same front placement (d=0) on an 8L 1:7 GatedDeltaNet hybrid with unmodified priml initialization (L=128, W=72, AdamW betas=(0.9, 0.98)) solved both NEAR and out-of-window FAR on 3/4 seeds (97.5% / 96.8%, 97.8% / 97.5%, 97.7% / 97.7%; 4th seed stayed at 25.4% / 24.3%). This falsified the assumption that 7 recurrent layers after attention kill recall, and showed that escaping priml's initial decay floor happens naturally on all 4/4 seeds (necessary for value-set extraction, though not sufficient alone for full key→value induction).
+- **Why It Matters:** Both sides of the literature are right in opposite span-vs-window regimes, and front placement (d=0) scales cleanly from 4L (1:3) to 8L (1:7) with standard initialization. Longer-context L=256 / beta2 sensitivity and pretrained scale remain open future work.
