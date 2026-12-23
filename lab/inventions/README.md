@@ -59,13 +59,16 @@ Across optimizer memory (`Fluon`), gradient stabilization (`EMA-Aligned-Clip`), 
 
 ---
 
-## Ongoing ML Science Research
+## Completed ML Science Discovery (`Issue#18` → `Issue#19`)
 
-Not every run stops at a drop-in trick — Infera also runs strict diagnostic science and refuses to hype a failed control.
+Not every run is a drop-in optimizer trick — Infera also runs controlled architectural science and refuses to hype a failed control.
 
-### Hybrid SSM + Softmax Placement (`Issue#18` → `Issue#19`) — *In Progress*
-- **The Problem:** Modern long-context models (Qwen3.5, Nemotron-H, Granite 4, Kimi Linear) mix cheap linear/SSM layers with just a few expensive softmax attention layers. Recent papers contradict each other on **where** to put them (*early* vs *middle/late*).
-- **What We Found So Far:**
-  1. **Benchmarks hide easy shortcuts (`Issue#18`):** With duplicate values allowed, our own `CRITIC` caught that even an 8-layer pure-softmax baseline got stuck at the **key-blind ceiling (`13.8%`)** — testing unordered value copying instead of real key→value recall. Early placement (`d=0`) still beat late (`d=7`, dead at `0.4%`, `p = 0.031`), and the loop stopped honestly instead of faking a breakthrough.
-  2. **The real bottleneck is *value* vocabulary and depth (`Issue#19`):** Factorial bisection proved **255 keys** learn cleanly, while **48+ values** or **8 layers** block induction — flipping the usual assumption that key matching is the hard part.
-- **Why It Matters:** Once the sealed `128`-cell sweep runs (4-layer stack, `V_val = 24`, constant LR, `8` seeds), labs building hybrid long-context LLMs get a clear rule for **where to place scarce attention layers** instead of guessing across thousands of GPU-hours.
+### 4. Span-vs-Window Softmax Placement Law (`Belief#12`) — *Verified at 4L, `L=128` (`N=6` Paired Seeds)*
+- **The Problem:** Modern long-context hybrids (Qwen3.5, Nemotron-H, Granite 4, Kimi Linear) mix fast linear/SSM layers with just a few expensive softmax attention layers. Recent papers contradict each other on **where** to put them — **front** (early) vs **back** (late).
+- **What Infera Discovered:**
+  1. **Caught its own shortcut (`Issue#18`):** With duplicate values allowed, our `CRITIC` caught that even an 8-layer pure-softmax baseline got stuck at the **key-blind ceiling (`13.8%`)** — stopping honestly instead of publishing a bogus win.
+  2. **Found the real training bottleneck (`Belief#11`):** Factorial bisection proved **255 keys** learn cleanly, while **48+ values** or **8 layers** block induction — flipping the usual assumption that key matching is the hard part.
+  3. **Proved the sign flip (`Issue#19` / `Belief#12`, `6/6` seeds, `p = 0.03125`, zero shortcuts):** On a 4-layer `GatedDeltaNet` hybrid (`1` sliding-window attention + `3` recurrent layers, exact parameter & state parity, `perm_eval ≈ 0.25`, `R3 = 1.000`):
+     - **Outside the window (`W=72`, `FAR`, `ρ_max = 1.56 > 1`):** **Front (`d=0`) holds `97.6%`**, while **Back (`d=3`) crashes to `20.1%`** (`Δ = −77.5` pts mean / `−90.4` pts median; `5/6` seeds trapped in the local-window shortcut basin).
+     - **Inside the window (`W=128`, `ρ_max < 1`):** **Back (`d=3`) wins on speed & reliability** (`6/6` vs `5/6` transitions, **`1.8–2×` faster** to `95%`, converged median gap `+0.6%`).
+- **Why It Matters & Scope:** Both competing camps in the literature are right — in opposite `distance / window` regimes. *(Scope: audited on a budget-scoped 4-layer `L=128` synthetic MQAR regime, `n=6` seeds; deeper `8L+` / pretrained scale generalization remains open future work — an `8L` `L=256` pure-softmax ref hit `99.9%–100.0%` on A100, while the 7-layer pure-PyTorch `GatedDeltaNet` hybrid arms hit Modal's `1200s` timeout.)*
