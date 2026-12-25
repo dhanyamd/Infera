@@ -52,6 +52,7 @@ from lab.pkg_atlas.models import (
     IndexSourcesResult,
     RegistryHit,
     RegistrySearchResult,
+    RepoMapResult,
     SourceKind,
 )
 from lab.pkg_atlas.store import FTSChunkStore
@@ -1250,6 +1251,19 @@ class SourceLibrary:
         self.sync_local_sources()
         return self._graph.compute_impact(
             target, max_depth=max_depth, source=source, scope=scope, limit=limit,
+        )
+
+    def build_repomap(
+        self,
+        *,
+        focus: Sequence[str] = (),
+        token_budget: int = 2000,
+        source: str = "",
+        scope: Sequence[str] | None = None,
+    ) -> RepoMapResult:
+        self.sync_local_sources()
+        return self._graph.build_repomap(
+            focus=focus, token_budget=token_budget, source=source, scope=scope,
         )
 
     def git_context(

@@ -42,6 +42,7 @@ from lab.pkg_atlas.models import (
     PackageOverview,
     PackagesResult,
     RegistrySearchResult,
+    RepoMapResult,
     ResearchResult,
     SearchHit,
     SearchResult,
@@ -1149,6 +1150,20 @@ class PackageAtlas:
         eff_scope = tuple(scope) if scope is not None else (self._scope or None)
         return self.sources.compute_impact(
             target, max_depth=max_depth, source=source, scope=eff_scope, limit=limit,
+        )
+
+    def build_repomap(
+        self,
+        *,
+        focus: Sequence[str] = (),
+        token_budget: int = 2000,
+        source: str = "",
+        scope: Sequence[str] | None = None,
+    ) -> RepoMapResult:
+        self._ensure_default_doc_sources()
+        eff_scope = tuple(scope) if scope is not None else (self._scope or None)
+        return self.sources.build_repomap(
+            focus=focus, token_budget=token_budget, source=source, scope=eff_scope,
         )
 
     def git_context(

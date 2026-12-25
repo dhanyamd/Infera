@@ -34,6 +34,7 @@ from lab.pkg_atlas.models import (
     OracleResult,
     PackagesResult,
     RegistrySearchResult,
+    RepoMapResult,
     ResearchResult,
     SearchResult,
     SourceResult,
@@ -172,6 +173,12 @@ class _GitContextArgs(AtlasBaseModel):
     limit: int = Field(default=12, ge=1, le=40)
     include_diff: bool = Field(default=True)
     blame_lines: str = Field(default="")
+
+
+class _RepoMapArgs(AtlasBaseModel):
+    focus: str = Field(default="")
+    token_budget: int = Field(default=2000, ge=200, le=12000)
+    source: str = Field(default="")
 
 
 def _format_packages(res: PackagesResult) -> str:
@@ -731,10 +738,25 @@ def atlas_callers(symbol: str, source: str = "", limit: int = 40) -> str:
 
 @mcp.tool()
 def atlas_impact(target: str, max_depth: int = 2, source: str = "", limit: int = 60) -> str:
-    """Compute BFS ripple-effect / blast-radius: which symbols, files, and tests are impacted by editing ``target``?"""
+    """Compute import-resolved BFS ripple-effect / blast-radius: which symbols, files, and tests are impacted by editing ``target``?"""
     args = _ImpactArgs(target=target, max_depth=max_depth, source=source, limit=limit)
     res = get_atlas().compute_impact(args.target, max_depth=args.max_depth, source=args.source, limit=args.limit)
     return _format_impact(res)
+
+
+@mcp.tool()
+def atlas_repomap(focus: str = "", token_budget: int = 2000, source: str = "") -> str:
+    """Generate a Personalized PageRank structural signature map (Aider/RepoGraph style) within ``token_budget``.
+
+    Pass comma-separated active files or symbols in ``focus`` (e.g. ``"auth.py,charge_invoice"``) to bias
+    PageRank toward the most structurally relevant code signatures without dumping whole files.
+    """
+    args = _RepoMapArgs(focus=focus, token_budget=token_budget, source=source)
+    focus_items = [x.strip() for x in args.focus.split(",") if x.strip()]
+    res: RepoMapResult = get_atlas().build_repomap(
+        focus=focus_items, token_budget=args.token_budget, source=args.source,
+    )
+    return res.rendered_map
 
 
 @mcp.tool()

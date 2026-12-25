@@ -1,10 +1,14 @@
-"""Multi-language tree-sitter AST chunker and persistent call/dependency graph.
+"""Multi-language tree-sitter AST chunker, import-aware call graph, and Personalized PageRank repo map.
 
-Extracts exact function/class/struct/method boundaries, imports, inheritance, and
-call sites across Python, JavaScript/TypeScript, Rust, Go, and Java using the
-installed ``tree-sitter`` grammars (with a lightweight fallback for other
-languages), and persists them in SQLite for instant ``callers``, ``callees``,
-and BFS ``impact`` (ripple-effect / blast-radius) queries.
+Implements the core structural context patterns proven by Aider (``repomap.py``)
+and RepoGraph (ICLR):
+1. Multi-language ``tree-sitter`` AST chunking + signature extraction (Python,
+   JS/TS, Rust, Go, Java).
+2. Import-aware symbol resolution (resolves ``from pkg.mod import fn as alias``
+   and ``mod.fn()`` qualifiers to eliminate false-positive name collisions on
+   common names like ``verify()`` or ``run()``).
+3. Persistent SQLite dependency graph (``find_callers``, BFS ``compute_impact``)
+   plus **Personalized PageRank** token-budgeted repo maps (``build_repomap``).
 """
 
 from __future__ import annotations
@@ -12,9 +16,11 @@ from __future__ import annotations
 import re
 import sqlite3
 import threading
-from collections import deque
+from collections import defaultdict, deque
 from pathlib import Path
-from typing import Iterable, Sequence
+from typing import Iterable, Literal, Sequence
+
+import numpy as np
 
 from lab.pkg_atlas.models import (
     CallersResult,
@@ -24,6 +30,8 @@ from lab.pkg_atlas.models import (
     EdgeKind,
     ImpactNode,
     ImpactResult,
+    RepoMapEntry,
+    RepoMapResult,
 )
 
 try:
@@ -49,7 +57,7 @@ _PARSER_CACHE: dict[str, object | None] = {}
 
 _DEF_NODE_TYPES: dict[str, set[str]] = {
     "python": {"function_definition", "class_definition"},
-    "javascript": {"function_declaration", "class_declaration", "method_definition", "arrow_function"},
+    "javascript": {"function_declaration", "class_declaration", "method_definition"},
     "rust": {"function_item", "struct_item", "enum_item", "trait_item", "impl_item"},
     "go": {"function_declaration", "method_declaration", "type_spec"},
     "java": {"class_declaration", "interface_declaration", "method_declaration", "constructor_declaration"},
@@ -74,7 +82,6 @@ _BUILTIN_SKIP: frozenset[str] = frozenset({
     "copy", "push", "map", "filter", "forEach", "toString", "valueOf", "log",
 })
 
-_FALLBACK_CALL_RE = re.compile(r"\b([a-zA-Z_][a-zA-Z0-9_]{2,})\s*\(")
 _FALLBACK_DEF_RE = re.compile(
     r"^\s*(?:export\s+)?(?:pub\s+)?(?:async\s+)?(?:def|class|fn|func|struct|trait|interface|type)\s+([a-zA-Z_][a-zA-Z0-9_]*)",
     re.MULTILINE,
@@ -124,43 +131,132 @@ def _extract_def_name(src_bytes: bytes, node: object) -> str:
     return ""
 
 
-def _extract_call_target(src_bytes: bytes, node: object) -> str:
-    fn = node.child_by_field_name("function") or node.child_by_field_name("name")  # type: ignore[attr-defined]
-    if fn is None:
-        return ""
-    raw = _node_text(src_bytes, fn).strip()
-    if not raw:
-        return ""
-    # Take final attribute/segment (e.g. self.store.upsert_incremental -> upsert_incremental)
-    parts = re.split(r"[.:]+", raw)
-    target = parts[-1].strip()
-    if not target or not re.match(r"^[a-zA-Z_][a-zA-Z0-9_]*$", target):
-        return ""
-    if target in _BUILTIN_SKIP or len(target) < 2:
-        return ""
-    return target
+def _extract_signature(lines: list[str], start_line: int) -> str:
+    """Extract a clean single-line signature header for repo-map rendering."""
+    raw = lines[start_line - 1].strip() if 1 <= start_line <= len(lines) else ""
+    if raw.endswith("(") and start_line < len(lines):
+        joined = " ".join(ln.strip() for ln in lines[start_line - 1 : min(len(lines), start_line + 3)])
+        raw = joined
+    # Strip trailing body opener
+    raw = raw.split("{", 1)[0].rstrip()
+    if raw.endswith(":"):
+        raw = raw[:-1].rstrip()
+    return raw[:140]
 
 
-def _extract_import_names(src_bytes: bytes, node: object) -> list[str]:
-    text = _node_text(src_bytes, node)
-    names: list[str] = []
-    # Python: from pkg.mod import A, B
-    m_from = re.match(r"^\s*from\s+([a-zA-Z0-9_.]+)\s+import\s+(.+)$", text, re.DOTALL)
+def _parse_import_bindings(
+    src_bytes: bytes,
+    node: object,
+) -> tuple[list[tuple[str, str]], dict[str, tuple[str, str]], dict[str, str]]:
+    """Parse an import statement into (raw_imports, symbol_aliases, module_aliases).
+
+    Returns:
+      - ``raw_imports``: list of ``(dst_name, dst_qualifier)`` pairs
+      - ``symbol_aliases``: ``local_name -> (module_qualifier, orig_symbol_name)``
+      - ``module_aliases``: ``local_mod_alias -> module_qualifier``
+    """
+    text = " ".join(_node_text(src_bytes, node).split())
+    raw_imports: list[tuple[str, str]] = []
+    sym_aliases: dict[str, tuple[str, str]] = {}
+    mod_aliases: dict[str, str] = {}
+
+    # Python: from pkg.submod import Foo as Bar, baz
+    m_from = re.match(r"^from\s+([.a-zA-Z0-9_]+)\s+import\s+(.+)$", text)
     if m_from:
-        mod = m_from.group(1).strip()
-        if mod:
-            names.append(mod.split(".")[-1])
+        mod_path = m_from.group(1).lstrip(".")
+        mod_tail = mod_path.split(".")[-1] if mod_path else ""
+        if mod_tail:
+            raw_imports.append((mod_tail, mod_path))
         body = m_from.group(2).replace("(", "").replace(")", "")
         for part in body.split(","):
-            tok = part.strip().split(" as ")[0].strip()
-            if tok and tok != "*" and re.match(r"^[a-zA-Z_][a-zA-Z0-9_]*$", tok):
-                names.append(tok)
-        return names
-    # Generic fallback: capture imported identifiers/module tails
+            piece = part.strip()
+            if not piece or piece == "*":
+                continue
+            if " as " in piece:
+                orig, alias = [x.strip() for x in piece.split(" as ", 1)]
+            else:
+                orig = alias = piece
+            if re.match(r"^[a-zA-Z_][a-zA-Z0-9_]*$", orig):
+                raw_imports.append((orig, mod_path))
+                sym_aliases[alias] = (mod_path, orig)
+        return raw_imports, sym_aliases, mod_aliases
+
+    # Python: import pkg.auth as a, billing
+    m_imp = re.match(r"^import\s+(.+)$", text)
+    if m_imp and "from " not in text:
+        for part in m_imp.group(1).split(","):
+            piece = part.strip()
+            if " as " in piece:
+                mod_path, alias = [x.strip() for x in piece.split(" as ", 1)]
+            else:
+                mod_path = piece
+                alias = mod_path.split(".")[-1]
+            if mod_path and re.match(r"^[a-zA-Z_][a-zA-Z0-9_.]*$", mod_path):
+                mod_tail = mod_path.split(".")[-1]
+                raw_imports.append((mod_tail, mod_path))
+                mod_aliases[alias] = mod_path
+                mod_aliases[mod_path] = mod_path
+        return raw_imports, sym_aliases, mod_aliases
+
+    # JS/TS: import { foo as bar, baz } from "./auth"
+    m_js = re.match(r"^import\s+\{([^}]+)\}\s+from\s+['\"]([^'\"]+)['\"]", text)
+    if m_js:
+        mod_path = m_js.group(2).lstrip("./").replace("/", ".")
+        for part in m_js.group(1).split(","):
+            piece = part.strip()
+            if not piece:
+                continue
+            if " as " in piece:
+                orig, alias = [x.strip() for x in piece.split(" as ", 1)]
+            else:
+                orig = alias = piece
+            if re.match(r"^[a-zA-Z_][a-zA-Z0-9_]*$", orig):
+                raw_imports.append((orig, mod_path))
+                sym_aliases[alias] = (mod_path, orig)
+        return raw_imports, sym_aliases, mod_aliases
+
+    # Rust: use crate::auth::verify;
+    m_rs = re.match(r"^(?:pub\s+)?use\s+([a-zA-Z0-9_:]+)\s*;", text)
+    if m_rs:
+        parts = [p for p in m_rs.group(1).split("::") if p and p not in {"crate", "self", "super"}]
+        if parts:
+            orig = parts[-1]
+            mod_path = ".".join(parts[:-1])
+            raw_imports.append((orig, mod_path))
+            sym_aliases[orig] = (mod_path, orig)
+        return raw_imports, sym_aliases, mod_aliases
+
+    # Generic fallback
     for tok in re.findall(r"[a-zA-Z_][a-zA-Z0-9_]{1,}", text):
         if tok not in {"import", "from", "as", "use", "pub", "crate", "super", "self", "default"}:
-            names.append(tok)
-    return names[:12]
+            raw_imports.append((tok, ""))
+    return raw_imports[:12], sym_aliases, mod_aliases
+
+
+def _extract_call_expr(src_bytes: bytes, node: object) -> tuple[str, str]:
+    """Return ``(receiver_prefix, callee_name)`` for a call AST node."""
+    fn = node.child_by_field_name("function") or node.child_by_field_name("name")  # type: ignore[attr-defined]
+    if fn is None:
+        return "", ""
+    raw = _node_text(src_bytes, fn).strip()
+    if not raw:
+        return "", ""
+    parts = [p.strip() for p in re.split(r"[.:]+", raw) if p.strip()]
+    if not parts:
+        return "", ""
+    target = parts[-1]
+    if not re.match(r"^[a-zA-Z_][a-zA-Z0-9_]*$", target) or target in _BUILTIN_SKIP or len(target) < 2:
+        return "", ""
+    prefix = ".".join(parts[:-1]) if len(parts) > 1 else ""
+    return prefix, target
+
+
+def _module_from_rel_path(rel_path: str) -> str:
+    p = Path(rel_path)
+    parts = list(p.with_suffix("").parts)
+    if parts and parts[-1] == "__init__":
+        parts = parts[:-1]
+    return ".".join(parts)
 
 
 def analyze_file_ast(
@@ -170,7 +266,7 @@ def analyze_file_ast(
     abs_path: str,
     text: str,
 ) -> tuple[list[CodeNode], list[CodeEdge], list[DocChunk]]:
-    """Parse one code file into AST nodes, call/import edges, and AST-aligned chunks."""
+    """Parse one code file into AST nodes, import-resolved call edges, and AST-aligned chunks."""
     suffix = Path(rel_path).suffix.lower()
     lang = _LANG_BY_SUFFIX.get(suffix, "")
     parser = _get_parser(lang) if lang else None
@@ -183,13 +279,13 @@ def analyze_file_ast(
     chunks: list[DocChunk] = []
 
     if parser is None:
-        # Lightweight regex fallback for unsupported languages
         for m in _FALLBACK_DEF_RE.finditer(text):
             ln = text[: m.start()].count("\n") + 1
             name = m.group(1)
             nodes.append(CodeNode(
                 source=source, rel_path=rel_path, abs_path=abs_path,
                 name=name, qualname=name, kind="symbol", language=lang or suffix.lstrip(".") or "text",
+                signature=_extract_signature(lines, ln),
                 start_line=ln, end_line=min(len(lines), ln + 30),
             ))
         return nodes, edges, chunks
@@ -197,7 +293,29 @@ def analyze_file_ast(
     src_bytes = text.encode("utf-8", errors="replace")
     tree = parser.parse(src_bytes)  # type: ignore[attr-defined]
     def_types = _DEF_NODE_TYPES.get(lang, set())
+    file_mod = _module_from_rel_path(rel_path)
 
+    # Pass 1: collect local definitions + file-level import bindings for scope resolution
+    local_defs: set[str] = set()
+    sym_aliases: dict[str, tuple[str, str]] = {}
+    mod_aliases: dict[str, str] = {}
+
+    def _collect_bindings(node: object) -> None:
+        ntype: str = node.type  # type: ignore[attr-defined]
+        if ntype in def_types:
+            nm = _extract_def_name(src_bytes, node)
+            if nm:
+                local_defs.add(nm)
+        elif ntype in _IMPORT_NODE_TYPES:
+            _, s_al, m_al = _parse_import_bindings(src_bytes, node)
+            sym_aliases.update(s_al)
+            mod_aliases.update(m_al)
+        for ch in node.children:  # type: ignore[attr-defined]
+            _collect_bindings(ch)
+
+    _collect_bindings(tree.root_node)
+
+    # Pass 2: emit AST nodes, chunks, and import-resolved edges
     def _walk(node: object, scope_stack: list[str]) -> None:
         ntype: str = node.type  # type: ignore[attr-defined]
         pushed = False
@@ -210,6 +328,7 @@ def analyze_file_ast(
                 end_ln = int(node.end_point[0]) + 1  # type: ignore[attr-defined]
                 qual = f"{'.'.join(scope_stack)}.{name}" if scope_stack else name
                 kind = ntype.replace("_definition", "").replace("_declaration", "").replace("_item", "")
+                sig = _extract_signature(lines, start_ln)
                 nodes.append(CodeNode(
                     source=source,
                     rel_path=rel_path,
@@ -218,20 +337,24 @@ def analyze_file_ast(
                     qualname=qual,
                     kind=kind,
                     language=lang,
+                    signature=sig,
                     start_line=start_ln,
                     end_line=end_ln,
                 ))
-                # Extract base classes / inheritance for Python/JS/Java classes
                 if "class" in ntype:
                     sc = node.child_by_field_name("superclasses") or node.child_by_field_name("superclass")  # type: ignore[attr-defined]
                     if sc is not None:
                         for base_tok in re.findall(r"\b[A-Za-z_][A-Za-z0-9_]*\b", _node_text(src_bytes, sc)):
                             if base_tok not in {"object", "Protocol", "BaseModel", "ABC", "Exception"}:
+                                qual_mod, orig = sym_aliases.get(base_tok, ("", base_tok))
+                                conf: Literal["resolved", "same_file", "name_match"] = (
+                                    "resolved" if qual_mod else ("same_file" if orig in local_defs else "name_match")
+                                )
                                 edges.append(CodeEdge(
                                     source=source, rel_path=rel_path, src_symbol=qual,
-                                    dst_name=base_tok, edge_kind="inherits", lineno=start_ln,
+                                    dst_name=orig, dst_qualifier=qual_mod or (file_mod if conf == "same_file" else ""),
+                                    edge_kind="inherits", lineno=start_ln, confidence=conf,
                                 ))
-                # Emit clean AST-bounded code chunks (split giant classes into header + methods)
                 span = end_ln - start_ln + 1
                 if span <= 140 or not scope_stack:
                     slice_end = min(end_ln, start_ln + 139) if span > 140 else end_ln
@@ -250,26 +373,54 @@ def analyze_file_ast(
                 pushed = True
                 cur_scope = qual
         elif ntype in _CALL_NODE_TYPES:
-            target = _extract_call_target(src_bytes, node)
+            prefix, target = _extract_call_expr(src_bytes, node)
             if target and target != cur_scope.split(".")[-1]:
+                dst_qual = ""
+                dst_name = target
+                conf = "name_match"
+                if not prefix:
+                    if target in sym_aliases:
+                        dst_qual, dst_name = sym_aliases[target]
+                        conf = "resolved"
+                    elif target in local_defs:
+                        dst_qual = file_mod
+                        conf = "same_file"
+                else:
+                    if prefix in mod_aliases:
+                        dst_qual = mod_aliases[prefix]
+                        conf = "resolved"
+                    elif prefix in sym_aliases:
+                        m_q, orig_cls = sym_aliases[prefix]
+                        dst_qual = f"{m_q}.{orig_cls}" if m_q else orig_cls
+                        conf = "resolved"
+                    elif prefix in {"self", "cls", "this"} and target in local_defs:
+                        dst_qual = file_mod
+                        conf = "same_file"
+                    else:
+                        dst_qual = prefix
                 edges.append(CodeEdge(
                     source=source,
                     rel_path=rel_path,
                     src_symbol=cur_scope,
-                    dst_name=target,
+                    dst_name=dst_name,
+                    dst_qualifier=dst_qual,
                     edge_kind="calls",
                     lineno=int(node.start_point[0]) + 1,  # type: ignore[attr-defined]
+                    confidence=conf,
                 ))
         elif ntype in _IMPORT_NODE_TYPES:
             ln = int(node.start_point[0]) + 1  # type: ignore[attr-defined]
-            for imp in _extract_import_names(src_bytes, node):
+            raw_imps, _, _ = _parse_import_bindings(src_bytes, node)
+            for imp_name, imp_qual in raw_imps:
                 edges.append(CodeEdge(
                     source=source,
                     rel_path=rel_path,
                     src_symbol=cur_scope,
-                    dst_name=imp,
+                    dst_name=imp_name,
+                    dst_qualifier=imp_qual,
                     edge_kind="imports",
                     lineno=ln,
+                    confidence="resolved" if imp_qual else "name_match",
                 ))
 
         for child in node.children:  # type: ignore[attr-defined]
@@ -279,7 +430,6 @@ def analyze_file_ast(
 
     _walk(tree.root_node, [])
 
-    # Always include a module-header chunk (imports + top docstring/constants)
     header_end = min(len(lines), 45)
     header_text = "\n".join(lines[:header_end]).strip()
     if header_text and (not chunks or chunks[0].start_line > 5):
@@ -293,11 +443,10 @@ def analyze_file_ast(
             text=header_text[:3500],
         ))
 
-    # Deduplicate identical edges per file
-    seen_e: set[tuple[str, str, EdgeKind, int]] = set()
+    seen_e: set[tuple[str, str, str, EdgeKind, int]] = set()
     uniq_edges: list[CodeEdge] = []
     for e in edges:
-        k = (e.src_symbol, e.dst_name, e.edge_kind, e.lineno)
+        k = (e.src_symbol, e.dst_name, e.dst_qualifier, e.edge_kind, e.lineno)
         if k not in seen_e:
             seen_e.add(k)
             uniq_edges.append(e)
@@ -319,8 +468,19 @@ def _is_test_path(rel_path: str) -> bool:
     )
 
 
+def _qualifier_matches(edge_qual: str, target_qual: str) -> bool:
+    """Return True if an edge's resolved module qualifier is compatible with ``target_qual``."""
+    if not target_qual:
+        return True
+    eq = edge_qual.lower().strip(".")
+    tq = target_qual.lower().strip(".")
+    if not eq:
+        return False
+    return eq == tq or eq.endswith(f".{tq}") or tq.endswith(f".{eq}") or (tq in eq.split("."))
+
+
 class CodeGraphStore:
-    """Persistent SQLite symbol + call/import/inheritance graph."""
+    """Persistent SQLite symbol + import-resolved call graph + Personalized PageRank repo map."""
 
     def __init__(self, db_path: Path) -> None:
         self._db_path = db_path
@@ -345,6 +505,7 @@ class CodeGraphStore:
                     qualname TEXT NOT NULL,
                     kind TEXT NOT NULL,
                     language TEXT NOT NULL,
+                    signature TEXT NOT NULL DEFAULT '',
                     start_line INTEGER NOT NULL,
                     end_line INTEGER NOT NULL
                 );
@@ -358,14 +519,25 @@ class CodeGraphStore:
                     rel_path TEXT NOT NULL,
                     src_symbol TEXT NOT NULL,
                     dst_name TEXT NOT NULL,
+                    dst_qualifier TEXT NOT NULL DEFAULT '',
                     edge_kind TEXT NOT NULL,
-                    lineno INTEGER NOT NULL
+                    lineno INTEGER NOT NULL,
+                    confidence TEXT NOT NULL DEFAULT 'name_match'
                 );
                 CREATE INDEX IF NOT EXISTS idx_cg_edges_src_file ON cg_edges(source, rel_path);
                 CREATE INDEX IF NOT EXISTS idx_cg_edges_dst ON cg_edges(lower(dst_name));
                 CREATE INDEX IF NOT EXISTS idx_cg_edges_src_sym ON cg_edges(lower(src_symbol));
                 """
             )
+            # Safe schema migration for DBs created before signature/dst_qualifier/confidence existed
+            node_cols = {r["name"] for r in self._conn.execute("PRAGMA table_info(cg_nodes)").fetchall()}
+            if "signature" not in node_cols:
+                self._conn.execute("ALTER TABLE cg_nodes ADD COLUMN signature TEXT NOT NULL DEFAULT ''")
+            edge_cols = {r["name"] for r in self._conn.execute("PRAGMA table_info(cg_edges)").fetchall()}
+            if "dst_qualifier" not in edge_cols:
+                self._conn.execute("ALTER TABLE cg_edges ADD COLUMN dst_qualifier TEXT NOT NULL DEFAULT ''")
+            if "confidence" not in edge_cols:
+                self._conn.execute("ALTER TABLE cg_edges ADD COLUMN confidence TEXT NOT NULL DEFAULT 'name_match'")
             self._conn.commit()
 
     def upsert_files(
@@ -384,20 +556,20 @@ class CodeGraphStore:
             for rel, nlist in changed_nodes.items():
                 if nlist:
                     self._conn.executemany(
-                        "INSERT INTO cg_nodes(source, rel_path, abs_path, name, qualname, kind, language, start_line, end_line) "
-                        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                        "INSERT INTO cg_nodes(source, rel_path, abs_path, name, qualname, kind, language, signature, start_line, end_line) "
+                        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                         [
-                            (n.source, n.rel_path, n.abs_path, n.name, n.qualname, n.kind, n.language, n.start_line, n.end_line)
+                            (n.source, n.rel_path, n.abs_path, n.name, n.qualname, n.kind, n.language, n.signature, n.start_line, n.end_line)
                             for n in nlist
                         ],
                     )
             for rel, elist in changed_edges.items():
                 if elist:
                     self._conn.executemany(
-                        "INSERT INTO cg_edges(source, rel_path, src_symbol, dst_name, edge_kind, lineno) "
-                        "VALUES (?, ?, ?, ?, ?, ?)",
+                        "INSERT INTO cg_edges(source, rel_path, src_symbol, dst_name, dst_qualifier, edge_kind, lineno, confidence) "
+                        "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
                         [
-                            (e.source, e.rel_path, e.src_symbol, e.dst_name, e.edge_kind, e.lineno)
+                            (e.source, e.rel_path, e.src_symbol, e.dst_name, e.dst_qualifier, e.edge_kind, e.lineno, e.confidence)
                             for e in elist
                         ],
                     )
@@ -423,39 +595,65 @@ class CodeGraphStore:
         scope: Sequence[str] | None = None,
         limit: int = 40,
     ) -> CallersResult:
-        """Return definitions, inbound callers/importers, and outbound callees for ``symbol``."""
+        """Return definitions, import-resolved callers/importers, and callees for ``symbol``.
+
+        Accepts either an unqualified name (``verify``) or a module-qualified
+        name (``auth.verify``) to disambiguate colliding symbol names!
+        """
         target = symbol.strip()
-        short = target.split(".")[-1].lower()
+        parts = target.split(".")
+        short = parts[-1].lower()
+        target_qual = ".".join(parts[:-1]).lower() if len(parts) > 1 else ""
         full_low = target.lower()
         sc_sql, sc_params = self._scope_clause("source", scope, source)
 
         with self._lock:
             def_rows = self._conn.execute(
                 f"SELECT * FROM cg_nodes WHERE (lower(name) = ? OR lower(qualname) = ? OR lower(qualname) LIKE ?){sc_sql} "
-                "ORDER BY source, rel_path, start_line LIMIT 30",
+                "ORDER BY source, rel_path, start_line LIMIT 40",
                 [short, full_low, f"%.{short}", *sc_params],
             ).fetchall()
             defs = [
                 CodeNode(
                     source=r["source"], rel_path=r["rel_path"], abs_path=r["abs_path"],
                     name=r["name"], qualname=r["qualname"], kind=r["kind"],
-                    language=r["language"], start_line=r["start_line"], end_line=r["end_line"],
+                    language=r["language"], signature=r["signature"],
+                    start_line=r["start_line"], end_line=r["end_line"],
                 )
                 for r in def_rows
             ]
+            if target_qual:
+                filtered_defs = [
+                    d for d in defs
+                    if _qualifier_matches(_module_from_rel_path(d.rel_path), target_qual)
+                    or target_qual in d.qualname.lower()
+                ]
+                if filtered_defs:
+                    defs = filtered_defs
 
             caller_rows = self._conn.execute(
                 f"SELECT * FROM cg_edges WHERE lower(dst_name) = ?{sc_sql} "
-                "ORDER BY edge_kind, source, rel_path, lineno LIMIT ?",
-                [short, *sc_params, limit],
+                "ORDER BY CASE confidence WHEN 'resolved' THEN 0 WHEN 'same_file' THEN 1 ELSE 2 END, "
+                "edge_kind, source, rel_path, lineno LIMIT ?",
+                [short, *sc_params, max(limit * 3, 120)],
             ).fetchall()
-            callers = [
+            callers_all = [
                 CodeEdge(
                     source=r["source"], rel_path=r["rel_path"], src_symbol=r["src_symbol"],
-                    dst_name=r["dst_name"], edge_kind=r["edge_kind"], lineno=r["lineno"],
+                    dst_name=r["dst_name"], dst_qualifier=r["dst_qualifier"],
+                    edge_kind=r["edge_kind"], lineno=r["lineno"], confidence=r["confidence"],
                 )
                 for r in caller_rows
             ]
+            if target_qual:
+                # Filter out edges that clearly belong to a *different* module qualifier!
+                callers = [
+                    e for e in callers_all
+                    if _qualifier_matches(e.dst_qualifier, target_qual)
+                    or (e.confidence == "same_file" and _qualifier_matches(_module_from_rel_path(e.rel_path), target_qual))
+                ][:limit]
+            else:
+                callers = callers_all[:limit]
 
             callee_rows = self._conn.execute(
                 f"SELECT * FROM cg_edges WHERE (lower(src_symbol) = ? OR lower(src_symbol) LIKE ?){sc_sql} "
@@ -465,7 +663,8 @@ class CodeGraphStore:
             callees = [
                 CodeEdge(
                     source=r["source"], rel_path=r["rel_path"], src_symbol=r["src_symbol"],
-                    dst_name=r["dst_name"], edge_kind=r["edge_kind"], lineno=r["lineno"],
+                    dst_name=r["dst_name"], dst_qualifier=r["dst_qualifier"],
+                    edge_kind=r["edge_kind"], lineno=r["lineno"], confidence=r["confidence"],
                 )
                 for r in callee_rows
             ]
@@ -481,59 +680,68 @@ class CodeGraphStore:
         scope: Sequence[str] | None = None,
         limit: int = 80,
     ) -> ImpactResult:
-        """BFS ripple-effect analysis: find transitive callers, files, and tests impacted by ``target``."""
+        """Import-aware BFS ripple-effect analysis: find transitive callers, files, and tests impacted by ``target``."""
         clean = target.strip()
         sc_sql, sc_params = self._scope_clause("source", scope, source)
-        seed_names: set[str] = set()
+        seed_pairs: set[tuple[str, str]] = set()  # (short_name_low, qualifier_low)
         defs: list[CodeNode] = []
 
         with self._lock:
-            # Target can be either a file path fragment OR a symbol name
             if "/" in clean or clean.endswith((".py", ".ts", ".js", ".rs", ".go", ".java")):
-                stem = Path(clean).stem
-                seed_names.add(stem.lower())
+                stem = Path(clean).stem.lower()
+                seed_pairs.add((stem, ""))
                 rows = self._conn.execute(
                     f"SELECT * FROM cg_nodes WHERE lower(rel_path) LIKE ?{sc_sql} LIMIT 60",
                     [f"%{clean.lower()}%", *sc_params],
                 ).fetchall()
                 for r in rows:
-                    defs.append(CodeNode(
+                    d = CodeNode(
                         source=r["source"], rel_path=r["rel_path"], abs_path=r["abs_path"],
                         name=r["name"], qualname=r["qualname"], kind=r["kind"],
-                        language=r["language"], start_line=r["start_line"], end_line=r["end_line"],
-                    ))
-                    seed_names.add(r["name"].lower())
+                        language=r["language"], signature=r["signature"],
+                        start_line=r["start_line"], end_line=r["end_line"],
+                    )
+                    defs.append(d)
+                    seed_pairs.add((d.name.lower(), _module_from_rel_path(d.rel_path).lower()))
             else:
-                short = clean.split(".")[-1].lower()
-                seed_names.add(short)
+                parts = clean.split(".")
+                short = parts[-1].lower()
+                tqual = ".".join(parts[:-1]).lower() if len(parts) > 1 else ""
+                seed_pairs.add((short, tqual))
                 rows = self._conn.execute(
                     f"SELECT * FROM cg_nodes WHERE (lower(name) = ? OR lower(qualname) = ?){sc_sql} LIMIT 25",
                     [short, clean.lower(), *sc_params],
                 ).fetchall()
                 for r in rows:
-                    defs.append(CodeNode(
+                    d = CodeNode(
                         source=r["source"], rel_path=r["rel_path"], abs_path=r["abs_path"],
                         name=r["name"], qualname=r["qualname"], kind=r["kind"],
-                        language=r["language"], start_line=r["start_line"], end_line=r["end_line"],
-                    ))
+                        language=r["language"], signature=r["signature"],
+                        start_line=r["start_line"], end_line=r["end_line"],
+                    )
+                    if not tqual or _qualifier_matches(_module_from_rel_path(d.rel_path), tqual):
+                        defs.append(d)
 
-            visited_syms: set[str] = set(seed_names)
-            queue: deque[tuple[str, int]] = deque((s, 1) for s in sorted(seed_names))
+            visited_syms: set[tuple[str, str]] = set(seed_pairs)
+            queue: deque[tuple[str, str, int]] = deque((s, q, 1) for s, q in sorted(seed_pairs))
             impact_nodes: list[ImpactNode] = []
             seen_hits: set[tuple[str, str, str]] = set()
             affected_files: set[str] = set()
             affected_tests: set[str] = set()
 
             while queue and len(impact_nodes) < limit:
-                sym, depth = queue.popleft()
+                sym, qual, depth = queue.popleft()
                 if depth > max_depth:
                     continue
                 edge_rows = self._conn.execute(
                     f"SELECT * FROM cg_edges WHERE lower(dst_name) = ?{sc_sql} "
-                    "ORDER BY edge_kind, source, rel_path, lineno LIMIT 50",
+                    "ORDER BY CASE confidence WHEN 'resolved' THEN 0 WHEN 'same_file' THEN 1 ELSE 2 END, "
+                    "edge_kind, source, rel_path, lineno LIMIT 60",
                     [sym, *sc_params],
                 ).fetchall()
                 for r in edge_rows:
+                    if qual and r["dst_qualifier"] and not _qualifier_matches(r["dst_qualifier"], qual):
+                        continue
                     src_sym = r["src_symbol"]
                     rel = r["rel_path"]
                     src_label = r["source"]
@@ -551,14 +759,15 @@ class CodeGraphStore:
                         source=src_label,
                         rel_path=rel,
                         symbol=src_sym,
-                        via_edge=f"{r['edge_kind']}({sym})",
+                        via_edge=f"{r['edge_kind']}({sym})[{r['confidence']}]",
                         lineno=int(r["lineno"]),
                         is_test=is_test,
                     ))
                     next_sym = src_sym.split(".")[-1].lower()
-                    if next_sym and next_sym not in visited_syms and depth < max_depth:
-                        visited_syms.add(next_sym)
-                        queue.append((next_sym, depth + 1))
+                    next_qual = _module_from_rel_path(rel).lower()
+                    if next_sym and (next_sym, next_qual) not in visited_syms and depth < max_depth:
+                        visited_syms.add((next_sym, next_qual))
+                        queue.append((next_sym, next_qual, depth + 1))
 
         return ImpactResult(
             target=clean,
@@ -567,4 +776,140 @@ class CodeGraphStore:
             affected_files=sorted(affected_files),
             affected_tests=sorted(affected_tests),
             impact_nodes=impact_nodes[:limit],
+        )
+
+    def build_repomap(
+        self,
+        *,
+        focus: Sequence[str] = (),
+        token_budget: int = 2000,
+        source: str = "",
+        scope: Sequence[str] | None = None,
+    ) -> RepoMapResult:
+        """Build an Aider/RepoGraph-style Personalized PageRank structural signature map."""
+        sc_sql, sc_params = self._scope_clause("source", scope, source)
+        clean_focus = [f.strip() for f in focus if f.strip()]
+
+        with self._lock:
+            node_rows = self._conn.execute(
+                f"SELECT source, rel_path, name, qualname, kind, language, signature, start_line "
+                f"FROM cg_nodes WHERE 1=1{sc_sql} ORDER BY source, rel_path, start_line",
+                sc_params,
+            ).fetchall()
+            edge_rows = self._conn.execute(
+                f"SELECT source, rel_path, dst_name, dst_qualifier, edge_kind, confidence "
+                f"FROM cg_edges WHERE 1=1{sc_sql}",
+                sc_params,
+            ).fetchall()
+
+        if not node_rows:
+            return RepoMapResult(focus=clean_focus, token_budget=token_budget, rendered_map="No indexed code symbols found.")
+
+        # Map files -> symbols, and symbol_name -> defining files
+        file_nodes: dict[tuple[str, str], list[sqlite3.Row]] = defaultdict(list)
+        def_files_by_name: dict[str, list[tuple[str, str]]] = defaultdict(list)
+        for r in node_rows:
+            fk = (str(r["source"]), str(r["rel_path"]))
+            file_nodes[fk].append(r)
+            nm = str(r["name"]).lower()
+            if fk not in def_files_by_name[nm]:
+                def_files_by_name[nm].append(fk)
+
+        files = sorted(file_nodes.keys())
+        n = len(files)
+        f_idx = {fk: i for i, fk in enumerate(files)}
+
+        # Build weighted directed file dependency matrix M (col-stochastic for PageRank)
+        adj: dict[int, dict[int, float]] = defaultdict(lambda: defaultdict(float))
+        for e in edge_rows:
+            src_fk = (str(e["source"]), str(e["rel_path"]))
+            if src_fk not in f_idx:
+                continue
+            u = f_idx[src_fk]
+            dst_nm = str(e["dst_name"]).lower()
+            dst_qual = str(e["dst_qualifier"]).lower()
+            cands = def_files_by_name.get(dst_nm, [])
+            if not cands:
+                continue
+            # Prefer qualifier-matched definition files over ambiguous matches
+            if dst_qual:
+                matched = [fk for fk in cands if _qualifier_matches(_module_from_rel_path(fk[1]), dst_qual)]
+                if matched:
+                    cands = matched
+            base_w = 2.0 if e["confidence"] == "resolved" else (1.0 if e["edge_kind"] == "imports" else 0.6)
+            w = base_w / len(cands)
+            for dst_fk in cands:
+                v = f_idx[dst_fk]
+                if u != v:
+                    # Directed caller -> callee edge (Aider repomap formulation: referenced definitions accumulate rank)
+                    adj[u][v] += w
+
+        # Personalization vector: boost files/symbols explicitly named in `focus`
+        pers = np.ones(n, dtype=np.float64)
+        if clean_focus:
+            low_focus = [f.lower() for f in clean_focus]
+            for i, (src_l, rel_p) in enumerate(files):
+                sym_names = {str(r["name"]).lower() for r in file_nodes[(src_l, rel_p)]}
+                if any(f in rel_p.lower() or f in sym_names or f in src_l.lower() for f in low_focus):
+                    pers[i] = 12.0
+        pers /= pers.sum()
+
+        # Power iteration Personalized PageRank (damping = 0.85)
+        rank = pers.copy()
+        damping = 0.85
+        for _ in range(25):
+            new_rank = (1.0 - damping) * pers
+            dangling = 0.0
+            for u in range(n):
+                nbrs = adj.get(u)
+                if not nbrs:
+                    dangling += rank[u]
+                    continue
+                out_sum = sum(nbrs.values())
+                scale = damping * rank[u] / out_sum
+                for v, w in nbrs.items():
+                    new_rank[v] += scale * w
+            if dangling > 0.0:
+                new_rank += damping * dangling * pers
+            rank = new_rank
+
+        order = np.argsort(rank)[::-1]
+        char_budget = max(400, token_budget * 4)
+        used_chars = 0
+        entries: list[RepoMapEntry] = []
+        rendered_lines: list[str] = [
+            f"# Personalized PageRank Repo Map (files={n}, budget~{token_budget} tok"
+            + (f", focus={clean_focus}" if clean_focus else "")
+            + ")"
+        ]
+
+        for idx in order:
+            fk = files[int(idx)]
+            score = round(float(rank[int(idx)]), 4)
+            rows_f = file_nodes[fk]
+            lang = str(rows_f[0]["language"]) if rows_f else ""
+            sigs: list[str] = []
+            for r in rows_f[:25]:
+                sig = str(r["signature"] or f"{r['kind']} {r['qualname']}")
+                sigs.append(f"L{r['start_line']}: {sig}")
+            block_lines = [f"\n## [{fk[0]}] `{fk[1]}` (rank={score})"] + [f"  {s}" for s in sigs]
+            block = "\n".join(block_lines)
+            if used_chars + len(block) > char_budget and entries:
+                break
+            used_chars += len(block)
+            rendered_lines.append(block)
+            entries.append(RepoMapEntry(
+                rank_score=score,
+                source=fk[0],
+                rel_path=fk[1],
+                language=lang,
+                symbols=sigs,
+            ))
+
+        return RepoMapResult(
+            focus=clean_focus,
+            token_budget=token_budget,
+            total_files_ranked=n,
+            entries=entries,
+            rendered_map="\n".join(rendered_lines),
         )

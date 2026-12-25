@@ -41,6 +41,7 @@ def test_mcp_tool_schemas_are_flat_without_defs_or_refs() -> None:
         "atlas_grep",
         "atlas_callers",
         "atlas_impact",
+        "atlas_repomap",
         "atlas_memory_save",
         "atlas_memory_search",
         "atlas_handoff",
@@ -144,7 +145,7 @@ def test_mcp_stdio_protocol_roundtrip() -> None:
                 init_res = await session.initialize()
                 assert init_res.server_info.name == "pkg-atlas"
                 listed = await session.list_tools()
-                assert len(listed.tools) == 19
+                assert len(listed.tools) == 20
                 call_res = await session.call_tool("atlas_inspect", {"target": "configgle.Fig"})
                 text = "\n".join(c.text for c in call_res.content if getattr(c, "text", None))
                 assert "Fig" in text
@@ -599,3 +600,31 @@ paths:
     assert any(i.kind == "custom" and i.source == "ext:thermo" for i in c_ing.indexed)
     c_hits = atlas.search_docs("thermodynamic equilibrium", source="ext:thermo", mode="hybrid", limit=2)
     assert len(c_hits.hits) >= 1
+
+    # 9. Import-Aware Symbol Collision Disambiguation + Personalized PageRank Repo Map
+    disambig_repo = tmp_path / "disambig_proj"
+    disambig_repo.mkdir()
+    (disambig_repo / "alpha_mod.py").write_text("def check(x: int) -> bool:\n    return x > 0\n", encoding="utf-8")
+    (disambig_repo / "beta_mod.py").write_text("def check(x: str) -> bool:\n    return bool(x)\n", encoding="utf-8")
+    (disambig_repo / "uses_alpha.py").write_text(
+        "from alpha_mod import check as check_alpha\n\ndef run_a():\n    return check_alpha(1)\n",
+        encoding="utf-8",
+    )
+    (disambig_repo / "uses_beta.py").write_text(
+        "import beta_mod as bm\n\ndef run_b():\n    return bm.check('hi')\n",
+        encoding="utf-8",
+    )
+    atlas.index_sources(str(disambig_repo), label="disambig_proj")
+    alpha_callers = atlas.find_callers("alpha_mod.check", source="disambig_proj")
+    assert any(e.src_symbol == "run_a" and e.confidence == "resolved" for e in alpha_callers.callers)
+    assert all(e.src_symbol != "run_b" for e in alpha_callers.callers)
+
+    beta_callers = atlas.find_callers("beta_mod.check", source="disambig_proj")
+    assert any(e.src_symbol == "run_b" and e.confidence == "resolved" for e in beta_callers.callers)
+    assert all(e.src_symbol != "run_a" for e in beta_callers.callers)
+
+    # Personalized PageRank RepoMap biased toward auth.py ranks billing_service auth/checkout top within token budget
+    rmap = atlas.build_repomap(focus=["auth.py"], token_budget=600, source="billing_service")
+    assert rmap.total_files_ranked >= 3
+    assert rmap.entries[0].rel_path.endswith("auth.py")
+    assert "def verify_jwt_token" in rmap.rendered_map

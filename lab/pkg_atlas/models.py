@@ -342,6 +342,7 @@ class CodeNode(AtlasBaseModel):
     qualname: str
     kind: str
     language: str
+    signature: str = ""
     start_line: int
     end_line: int
 
@@ -353,8 +354,30 @@ class CodeEdge(AtlasBaseModel):
     rel_path: str
     src_symbol: str
     dst_name: str
+    dst_qualifier: str = ""
     edge_kind: EdgeKind
     lineno: int
+    confidence: Literal["resolved", "same_file", "name_match"] = "name_match"
+
+
+class RepoMapEntry(AtlasBaseModel):
+    """One ranked file/symbol slice inside a Personalized PageRank repo map."""
+
+    rank_score: float
+    source: str
+    rel_path: str
+    language: str = ""
+    symbols: list[str] = Field(default_factory=list)
+
+
+class RepoMapResult(AtlasBaseModel):
+    """Token-budgeted Personalized PageRank structural map (Aider / RepoGraph style)."""
+
+    focus: list[str] = Field(default_factory=list)
+    token_budget: int = 2000
+    total_files_ranked: int = 0
+    entries: list[RepoMapEntry] = Field(default_factory=list)
+    rendered_map: str = ""
 
 
 class CallersResult(AtlasBaseModel):
