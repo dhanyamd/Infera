@@ -233,6 +233,24 @@ def run_oracle(
                 if tail and tail not in related_symbols and len(related_symbols) < 10:
                     related_symbols.append(tail)
 
+    # Hop 2b: HippoRAG 2 Dual-Node Associative PPR (surfaces multi-hop bridge passages with zero lexical overlap!)
+    hippo_res = atlas.search_docs(query=question, mode="hippo", limit=max(4, limit // 2), scope=scope)
+    hippo_idx = 0
+    for h in hippo_res.hits:
+        loc = f"{h.source}:{h.rel_path}:L{h.start_line}-L{h.end_line}"
+        if loc in seen_loc:
+            continue
+        seen_loc.add(loc)
+        hippo_idx += 1
+        citations.append(OracleCitation(
+            cite_id=f"H{hippo_idx}",
+            origin="hippo_ppr",
+            source=h.source,
+            location=f"{h.rel_path}:L{h.start_line}-L{h.end_line}",
+            score=h.score,
+            snippet=f"{h.title}\n{h.snippet}".strip(),
+        ))
+
     # Hop 3: Code Dependency Graph expansion (callers & ripple-effect neighbors)
     graph_idx = 0
     for sym in related_symbols[:4]:

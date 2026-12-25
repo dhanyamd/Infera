@@ -6,6 +6,7 @@ symbol tables.
 """
 
 from lab.pkg_atlas.codegraph import CodeGraphStore, analyze_file_ast
+from lab.pkg_atlas.hippograph import HippoGraphStore, extract_phrases
 from lab.pkg_atlas.indexer import PackageAtlas, get_atlas
 from lab.pkg_atlas.memory import AgentMemoryStore
 from lab.pkg_atlas.models import (
@@ -59,6 +60,7 @@ __all__ = [
     "GrepResult",
     "HandoffPacket",
     "HandoffResult",
+    "HippoGraphStore",
     "ImpactNode",
     "ImpactResult",
     "InspectResult",
@@ -84,6 +86,7 @@ __all__ = [
     "SymbolSpec",
     "analyze_file_ast",
     "decompose_question",
+    "extract_phrases",
     "get_atlas",
     "rrf_fuse",
     "run_oracle",

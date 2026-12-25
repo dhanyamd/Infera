@@ -1192,7 +1192,7 @@ class SourceLibrary:
         scope: Sequence[str] | None = None,
     ) -> DocsSearchResult:
         self.sync_local_sources()
-        norm_mode = mode if mode in ("bm25", "hybrid", "semantic", "grep") else "hybrid"
+        norm_mode = mode if mode in ("bm25", "hybrid", "semantic", "hippo", "grep") else "hybrid"
         total, hits = self._store.search(
             query=query, source=source, mode=norm_mode, limit=limit, scope=scope,
         )
@@ -1200,8 +1200,12 @@ class SourceLibrary:
             query=query,
             mode=norm_mode,  # type: ignore[arg-type]
             source_filter=source,
-            embedding_provider=self._store.embedder.name if norm_mode in ("hybrid", "semantic") else "",
-            reranker=self._store.reranker_name if norm_mode in ("hybrid", "semantic") else "",
+            embedding_provider=self._store.embedder.name if norm_mode in ("hybrid", "semantic", "hippo") else "",
+            reranker=(
+                "hipporag2-dual-node-ppr"
+                if norm_mode == "hippo"
+                else (self._store.reranker_name if norm_mode in ("hybrid", "semantic") else "")
+            ),
             total_matches=total,
             hits=hits,
         )

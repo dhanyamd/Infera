@@ -14,6 +14,7 @@ from typing import Iterable, Sequence
 
 import numpy as np
 
+from lab.pkg_atlas.hippograph import HippoGraphStore
 from lab.pkg_atlas.models import DocChunk, DocHit, GrepHit, GrepResult, IndexedSourceInfo
 from lab.pkg_atlas.vectors import (
     EmbeddingProvider,
@@ -69,6 +70,11 @@ class FTSChunkStore:
         self._conn = sqlite3.connect(str(db_path), check_same_thread=False)
         self._conn.row_factory = sqlite3.Row
         self._init_schema()
+        self._hippo = HippoGraphStore(db_path, embedder=self._embedder)
+
+    @property
+    def hippo(self) -> HippoGraphStore:
+        return self._hippo
 
     @property
     def embedder(self) -> EmbeddingProvider:
@@ -234,6 +240,7 @@ class FTSChunkStore:
                     )
 
             vec_rows: list[tuple[int, str, int, bytes]] = []
+            inserted_passages: list[tuple[int, str, str, str]] = []
             for idx, c in enumerate(flat_chunks):
                 cur = self._conn.execute(
                     "INSERT INTO chunks(source, rel_path, abs_path, title, start_line, end_line, text) "
@@ -241,6 +248,7 @@ class FTSChunkStore:
                     (c.source, c.rel_path, c.abs_path, c.title, c.start_line, c.end_line, c.text),
                 )
                 cid = int(cur.lastrowid or 0)
+                inserted_passages.append((cid, c.rel_path, c.title, c.text))
                 if vectors_mat is not None and idx < vectors_mat.shape[0]:
                     vec_rows.append((cid, self._embedder.name, self._embedder.dim, pack_vector(vectors_mat[idx])))
 
@@ -262,7 +270,7 @@ class FTSChunkStore:
                 (source, kind, root_path, file_cnt, chunk_cnt, json.dumps(python_packages), time.time()),
             )
             self._conn.commit()
-            return IndexedSourceInfo(
+            info = IndexedSourceInfo(
                 source=source,
                 kind=kind,  # type: ignore[arg-type]
                 root_path=root_path,
@@ -270,6 +278,14 @@ class FTSChunkStore:
                 chunk_count=int(chunk_cnt),
                 python_packages=list(python_packages),
             )
+        # Update HippoRAG 2 Dual-Node Associative Graph incrementally (outside main write lock)
+        if inserted_passages or removed_paths:
+            self._hippo.index_passages(
+                source=source,
+                removed_paths=removed_paths,
+                inserted_passages=inserted_passages,
+            )
+        return info
 
     def _scope_sql(
         self,
@@ -320,7 +336,11 @@ class FTSChunkStore:
         limit: int = 10,
         scope: Sequence[str] | None = None,
     ) -> tuple[int, list[DocHit]]:
-        """Search indexed chunks using ``hybrid`` (BM25+Vector+RRF+Rerank), ``semantic``, ``bm25``, or ``grep``."""
+        """Search indexed chunks using ``hybrid``, ``hippo`` (HippoRAG 2 Dual-Node PPR), ``semantic``, ``bm25``, or ``grep``."""
+        if mode == "hippo":
+            return self._hippo.search_ppr(
+                query=query, source=source, scope=scope, limit=limit,
+            )
         with self._lock:
             sc_sql, sc_params = self._scope_sql(col="c.source", source=source, scope=scope)
 

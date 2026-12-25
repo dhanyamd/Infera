@@ -253,7 +253,7 @@ class DocsSearchResult(AtlasBaseModel):
     """Response payload for ``atlas_docs`` / ``atlas_hybrid_search``."""
 
     query: str
-    mode: Literal["bm25", "hybrid", "semantic", "grep"] = "hybrid"
+    mode: Literal["bm25", "hybrid", "semantic", "hippo", "grep"] = "hybrid"
     source_filter: str = ""
     embedding_provider: str = ""
     reranker: str = ""
@@ -473,7 +473,7 @@ class OracleCitation(AtlasBaseModel):
     """Exact line-cited evidence snippet gathered by ``atlas_oracle``."""
 
     cite_id: str
-    origin: Literal["code_symbol", "hybrid_doc", "code_graph", "memory", "web"]
+    origin: Literal["code_symbol", "hybrid_doc", "hippo_ppr", "code_graph", "memory", "web"]
     source: str
     location: str
     score: float = 0.0

@@ -549,14 +549,15 @@ def atlas_docs(
     mode: str = "hybrid",
     limit: int = 10,
 ) -> str:
-    """Search READMEs, markdown docs, PDF/arXiv text, OpenAPI/HF specs, vaults, and AST code chunks.
+    """Search READMEs, markdown docs, PDF/arXiv/DOI papers, OpenAPI/HF specs, vaults, datasets, and code chunks.
 
-    Supports ``mode="hybrid"`` (default: BM25 + Dense Vector + RRF + Rerank), ``"semantic"``, ``"bm25"``, or ``"grep"``.
-    Filter by ``source`` substring (e.g. ``"arxiv:2410"``, ``"pypi:rdkit"``, ``"hf:"``, ``"openapi:"``, or ``"priml"``).
+    Supports ``mode="hybrid"`` (default: BM25 + Dense Vector + RRF + Rerank), ``"hippo"`` (HippoRAG 2 Dual-Node
+    Associative Personalized PageRank for multi-hop cross-document bridges), ``"semantic"``, ``"bm25"``, or ``"grep"``.
+    Filter by ``source`` substring (e.g. ``"arxiv:2410"``, ``"doi:"``, ``"pypi:rdkit"``, ``"hf:"``, ``"vault:"``).
     """
     args = _DocsArgs(query=query, source=source, mode=mode, limit=limit)
     m_raw = args.mode.strip().lower()
-    mode_norm = m_raw if m_raw in ("hybrid", "semantic", "bm25", "grep") else "hybrid"
+    mode_norm = m_raw if m_raw in ("hybrid", "hippo", "semantic", "bm25", "grep") else "hybrid"
     res = get_atlas().search_docs(
         query=args.query,
         source=args.source,

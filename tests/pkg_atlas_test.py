@@ -628,3 +628,35 @@ paths:
     assert rmap.total_files_ranked >= 3
     assert rmap.entries[0].rel_path.endswith("auth.py")
     assert "def verify_jwt_token" in rmap.rendered_map
+
+    # 10. HippoRAG 2 Dual-Node Associative PPR (2-hop cross-document bridge with ZERO query word overlap!)
+    corpus_dir = tmp_path / "research_corpus"
+    corpus_dir.mkdir()
+    (corpus_dir / "paper_a.md").write_text(
+        "# Kestrel Syndrome Mechanism\n"
+        "Patients with Kestrel Syndrome exhibit elevated levels of `Zephronase-4` in neural tissue.\n",
+        encoding="utf-8",
+    )
+    (corpus_dir / "paper_b.md").write_text(
+        "# Inhibitor Trial Results\n"
+        "The small molecule `Veloxir-9` selectively suppresses `Zephronase-4` activity by 92 percent.\n",
+        encoding="utf-8",
+    )
+    for k in range(5):
+        (corpus_dir / f"distractor_{k}.md").write_text(
+            f"# Atmospheric Report {k}\nBarometric pressure readings across northern coastal stations.\n",
+            encoding="utf-8",
+        )
+    atlas.index_sources(str(corpus_dir), label="research_corpus")
+
+    # Plain BM25 cannot find paper_b (paper_b never mentions "Kestrel Syndrome"!)
+    bm25_2hop = atlas.search_docs("Kestrel Syndrome", source="research_corpus", mode="bm25", limit=5)
+    assert all("paper_b.md" not in h.rel_path for h in bm25_2hop.hits)
+
+    # HippoRAG 2 Dual-Node Undirected PPR hops: Kestrel Syndrome -> paper_a -> Zephronase-4 -> paper_b!
+    hippo_2hop = atlas.search_docs("Kestrel Syndrome", source="research_corpus", mode="hippo", limit=3)
+    assert hippo_2hop.mode == "hippo"
+    assert hippo_2hop.reranker == "hipporag2-dual-node-ppr"
+    top_files = [h.rel_path for h in hippo_2hop.hits[:2]]
+    assert "paper_a.md" in top_files
+    assert "paper_b.md" in top_files
