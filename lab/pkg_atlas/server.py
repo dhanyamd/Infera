@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import argparse
 import threading
+from pathlib import Path
 
 from mcp.server.mcpserver import MCPServer
 from pydantic import Field
@@ -17,11 +18,20 @@ from pydantic import Field
 from lab.pkg_atlas.indexer import get_atlas
 from lab.pkg_atlas.models import (
     AtlasBaseModel,
+    CallersResult,
     DocsSearchResult,
     ExploreResult,
+    GitContextResult,
+    GrepResult,
+    HandoffResult,
+    ImpactResult,
     IndexSourcesResult,
     InspectResult,
+    MemorySaveResult,
+    MemorySearchResult,
+    MemoryTier,
     ModulesResult,
+    OracleResult,
     PackagesResult,
     RegistrySearchResult,
     ResearchResult,
@@ -94,6 +104,74 @@ class _SourceArgs(AtlasBaseModel):
     target: str = Field(min_length=1)
     start_line: int = Field(default=1, ge=1)
     line_count: int = Field(default=120, ge=1, le=300)
+
+
+class _GrepArgs(AtlasBaseModel):
+    pattern: str = Field(min_length=1)
+    source: str = Field(default="")
+    path_glob: str = Field(default="")
+    context_lines: int = Field(default=2, ge=0, le=6)
+    case_sensitive: bool = Field(default=False)
+    limit: int = Field(default=40, ge=1, le=100)
+
+
+class _CallersArgs(AtlasBaseModel):
+    symbol: str = Field(min_length=1)
+    source: str = Field(default="")
+    limit: int = Field(default=40, ge=1, le=100)
+
+
+class _ImpactArgs(AtlasBaseModel):
+    target: str = Field(min_length=1)
+    max_depth: int = Field(default=2, ge=1, le=5)
+    source: str = Field(default="")
+    limit: int = Field(default=60, ge=1, le=150)
+
+
+class _MemorySaveArgs(AtlasBaseModel):
+    content: str = Field(min_length=1)
+    title: str = Field(default="")
+    project: str = Field(default="default")
+    tier: MemoryTier = Field(default="fact")
+    tags: str = Field(default="")
+    citations: str = Field(default="")
+    agent: str = Field(default="")
+    ttl_seconds: float = Field(default=0.0, ge=0.0)
+
+
+class _MemorySearchArgs(AtlasBaseModel):
+    query: str = Field(default="")
+    project: str = Field(default="")
+    tier: str = Field(default="")
+    limit: int = Field(default=10, ge=1, le=50)
+
+
+class _HandoffArgs(AtlasBaseModel):
+    action: str = Field(default="load")
+    project: str = Field(default="default")
+    source_agent: str = Field(default="")
+    summary: str = Field(default="")
+    plan: str = Field(default="")
+    edited_files: str = Field(default="")
+    open_questions: str = Field(default="")
+    next_steps: str = Field(default="")
+
+
+class _OracleArgs(AtlasBaseModel):
+    question: str = Field(min_length=1)
+    sources: str = Field(default="")
+    project: str = Field(default="")
+    include_web: bool = Field(default=False)
+    synthesize: bool = Field(default=False)
+    limit: int = Field(default=12, ge=1, le=30)
+
+
+class _GitContextArgs(AtlasBaseModel):
+    target: str = Field(default="")
+    repo_path: str = Field(default="")
+    limit: int = Field(default=12, ge=1, le=40)
+    include_diff: bool = Field(default=True)
+    blame_lines: str = Field(default="")
 
 
 def _format_packages(res: PackagesResult) -> str:
@@ -461,16 +539,17 @@ def atlas_index(sources: str, label: str = "", max_pages: int = 10) -> str:
 def atlas_docs(
     query: str,
     source: str = "",
-    mode: str = "bm25",
+    mode: str = "hybrid",
     limit: int = 10,
 ) -> str:
-    """Search READMEs, markdown docs, PDF/arXiv text, configs, and source chunks via BM25 or regex grep.
+    """Search READMEs, markdown docs, PDF/arXiv text, OpenAPI/HF specs, vaults, and AST code chunks.
 
-    Use ``mode="bm25"`` (default) for ranked natural-language/API search or ``mode="grep"`` for exact regex matching.
-    Filter by ``source`` substring (e.g. ``"arxiv:2410"``, ``"pypi:rdkit"``, or ``"priml"``).
+    Supports ``mode="hybrid"`` (default: BM25 + Dense Vector + RRF + Rerank), ``"semantic"``, ``"bm25"``, or ``"grep"``.
+    Filter by ``source`` substring (e.g. ``"arxiv:2410"``, ``"pypi:rdkit"``, ``"hf:"``, ``"openapi:"``, or ``"priml"``).
     """
     args = _DocsArgs(query=query, source=source, mode=mode, limit=limit)
-    mode_norm = "grep" if args.mode.strip().lower() == "grep" else "bm25"
+    m_raw = args.mode.strip().lower()
+    mode_norm = m_raw if m_raw in ("hybrid", "semantic", "bm25", "grep") else "hybrid"
     res = get_atlas().search_docs(
         query=args.query,
         source=args.source,
@@ -478,6 +557,353 @@ def atlas_docs(
         limit=args.limit,
     )
     return _format_docs(res)
+
+
+@mcp.tool()
+def atlas_hybrid_search(
+    query: str,
+    source: str = "",
+    limit: int = 10,
+) -> str:
+    """Hybrid semantic vector + BM25 + RRF + reranked search across all indexed repos, packages, papers, and docs."""
+    args = _DocsArgs(query=query, source=source, mode="hybrid", limit=limit)
+    res = get_atlas().search_docs(
+        query=args.query,
+        source=args.source,
+        mode="hybrid",
+        limit=args.limit,
+    )
+    hdr = f"*(embedder=`{res.embedding_provider}`, reranker=`{res.reranker}`)*\n"
+    return hdr + _format_docs(res)
+
+
+def _format_grep(res: GrepResult) -> str:
+    lines = [
+        f"# Regex Grep: `{res.pattern}` ({res.total_matches} matches across {res.files_matched} files)",
+    ]
+    if not res.hits:
+        lines.append("No matching lines found.")
+        return "\n".join(lines)
+    for h in res.hits:
+        lines.append(f"- **`[{h.source}]` `{h.rel_path}:L{h.lineno}`**")
+        block: list[str] = []
+        for offset, ctx in enumerate(h.context_before, start=-len(h.context_before)):
+            block.append(f"  {h.lineno + offset:>5d} | {ctx}")
+        block.append(f"> {h.lineno:>5d} | {h.line}")
+        for offset, ctx in enumerate(h.context_after, start=1):
+            block.append(f"  {h.lineno + offset:>5d} | {ctx}")
+        lines.append("  ```\n" + "\n".join(block) + "\n  ```")
+    return "\n".join(lines)
+
+
+def _format_callers(res: CallersResult) -> str:
+    lines = [f"# Code Graph: `{res.symbol}`"]
+    if res.definitions:
+        lines.append(f"\n## Definitions ({len(res.definitions)})")
+        for d in res.definitions:
+            lines.append(f"- `{d.qualname}` [{d.kind}, {d.language}] in `[{d.source}]` `{d.rel_path}:L{d.start_line}-L{d.end_line}`")
+    if res.callers:
+        lines.append(f"\n## Inbound Callers / Importers ({len(res.callers)})")
+        for e in res.callers:
+            lines.append(f"- `{e.src_symbol}` --{e.edge_kind}--> `{e.dst_name}` (`[{e.source}]` `{e.rel_path}:L{e.lineno}`)")
+    if res.callees:
+        lines.append(f"\n## Outbound Callees / Dependencies ({len(res.callees)})")
+        for e in res.callees:
+            lines.append(f"- `{e.src_symbol}` --{e.edge_kind}--> `{e.dst_name}` (`{e.rel_path}:L{e.lineno}`)")
+    if not res.definitions and not res.callers and not res.callees:
+        lines.append("\nNo code-graph nodes or edges found for this symbol yet.")
+    return "\n".join(lines)
+
+
+def _format_impact(res: ImpactResult) -> str:
+    lines = [
+        f"# Ripple-Effect Impact Analysis: `{res.target}` (max_depth={res.max_depth})",
+        f"- **Affected files:** {len(res.affected_files)} | **Affected tests:** {len(res.affected_tests)}",
+    ]
+    if res.affected_tests:
+        lines.append("\n## Impacted Tests")
+        for t in res.affected_tests[:25]:
+            lines.append(f"- `{t}`")
+    if res.impact_nodes:
+        lines.append(f"\n## Dependency Blast Radius ({len(res.impact_nodes)} nodes)")
+        for n in res.impact_nodes[:40]:
+            tag = " [TEST]" if n.is_test else ""
+            lines.append(f"- [depth {n.depth}]{tag} `{n.symbol}` via `{n.via_edge}` in `[{n.source}]` `{n.rel_path}:L{n.lineno}`")
+    else:
+        lines.append("\nNo downstream dependents found.")
+    return "\n".join(lines)
+
+
+def _format_memory_save(res: MemorySaveResult) -> str:
+    e = res.entry
+    return f"Saved memory #{e.id} (`{e.project}/{e.tier}`): **{e.title or '(untitled)'}** — {e.content[:220]}"
+
+
+def _format_memory_search(res: MemorySearchResult) -> str:
+    lines = [f"# Agent Memory Search: `{res.query or '*all*'}` ({res.total_matches} matches)"]
+    if not res.entries:
+        lines.append("No matching memories stored.")
+        return "\n".join(lines)
+    for e in res.entries:
+        tags = f" tags={e.tags}" if e.tags else ""
+        cites = f" cites={e.citations}" if e.citations else ""
+        lines.append(f"- **#{e.id} `[{e.project}/{e.tier}]` {e.title or '(note)'}** (score={e.score}{tags}{cites})\n  {e.content[:400]}")
+    return "\n".join(lines)
+
+
+def _format_handoff(res: HandoffResult) -> str:
+    if res.handoff is None:
+        return "No handoff packet found for this project yet."
+    h = res.handoff
+    lines = [
+        f"# Cross-Agent Handoff ({res.action}, #{h.id}, project=`{h.project}`, from=`{h.source_agent or 'agent'}`)",
+        f"**Summary:** {h.summary}",
+    ]
+    if h.plan:
+        lines.append("\n## Plan\n" + "\n".join(f"- {p}" for p in h.plan))
+    if h.edited_files:
+        lines.append("\n## Edited Files\n" + "\n".join(f"- `{f}`" for f in h.edited_files))
+    if h.open_questions:
+        lines.append("\n## Open Questions\n" + "\n".join(f"- {q}" for q in h.open_questions))
+    if h.next_steps:
+        lines.append("\n## Next Steps\n" + "\n".join(f"- {s}" for s in h.next_steps))
+    return "\n".join(lines)
+
+
+def _format_oracle(res: OracleResult) -> str:
+    lines = [
+        f"# Oracle Multi-Hop Research: `{res.question}`",
+        f"- Sub-queries: {res.sub_queries} | Embedder: `{res.embedding_provider}`"
+        + (f" | Web: `{res.web_provider}`" if res.web_provider else ""),
+    ]
+    if res.synthesis:
+        lines.append(f"\n## Grounded Synthesis\n{res.synthesis}")
+    if res.citations:
+        lines.append(f"\n## Cited Evidence ({len(res.citations)})")
+        for c in res.citations:
+            lines.append(
+                f"- **`[{c.cite_id}]` ({c.origin} | `{c.source}` | `{c.location}`)** score={c.score}\n"
+                f"  ```\n{c.snippet[:550]}\n  ```"
+            )
+    if res.errors:
+        lines.append("\n## Notes / Errors")
+        for k, v in res.errors.items():
+            lines.append(f"- `{k}`: {v}")
+    return "\n".join(lines)
+
+
+@mcp.tool()
+def atlas_grep(
+    pattern: str,
+    source: str = "",
+    path_glob: str = "",
+    context_lines: int = 2,
+    case_sensitive: bool = False,
+    limit: int = 40,
+) -> str:
+    """Exact line-level regex grep across all indexed repos, packages, OpenAPI specs, vaults, and papers."""
+    args = _GrepArgs(
+        pattern=pattern,
+        source=source,
+        path_glob=path_glob,
+        context_lines=context_lines,
+        case_sensitive=case_sensitive,
+        limit=limit,
+    )
+    res = get_atlas().grep_lines(
+        args.pattern,
+        source=args.source,
+        path_glob=args.path_glob,
+        context_lines=args.context_lines,
+        case_sensitive=args.case_sensitive,
+        limit=args.limit,
+    )
+    return _format_grep(res)
+
+
+@mcp.tool()
+def atlas_callers(symbol: str, source: str = "", limit: int = 40) -> str:
+    """Query the persistent multi-language tree-sitter call & import graph: who calls ``symbol`` and what does it call?"""
+    args = _CallersArgs(symbol=symbol, source=source, limit=limit)
+    res = get_atlas().find_callers(args.symbol, source=args.source, limit=args.limit)
+    return _format_callers(res)
+
+
+@mcp.tool()
+def atlas_impact(target: str, max_depth: int = 2, source: str = "", limit: int = 60) -> str:
+    """Compute BFS ripple-effect / blast-radius: which symbols, files, and tests are impacted by editing ``target``?"""
+    args = _ImpactArgs(target=target, max_depth=max_depth, source=source, limit=limit)
+    res = get_atlas().compute_impact(args.target, max_depth=args.max_depth, source=args.source, limit=args.limit)
+    return _format_impact(res)
+
+
+@mcp.tool()
+def atlas_memory_save(
+    content: str,
+    title: str = "",
+    project: str = "default",
+    tier: str = "fact",
+    tags: str = "",
+    citations: str = "",
+    agent: str = "",
+    ttl_seconds: float = 0.0,
+) -> str:
+    """Save a persistent cross-agent memory (tiers: ``scratchpad``, ``episodic``, ``fact``, ``procedural``, ``handoff``)."""
+    norm_tier: MemoryTier = tier.strip().lower() if tier.strip().lower() in ("scratchpad", "episodic", "fact", "procedural", "handoff") else "fact"  # type: ignore[assignment]
+    args = _MemorySaveArgs(
+        content=content,
+        title=title,
+        project=project,
+        tier=norm_tier,
+        tags=tags,
+        citations=citations,
+        agent=agent,
+        ttl_seconds=ttl_seconds,
+    )
+    res = get_atlas().memory.save_memory(
+        content=args.content,
+        title=args.title,
+        project=args.project,
+        tier=args.tier,
+        tags=[t.strip() for t in args.tags.split(",") if t.strip()],
+        citations=[c.strip() for c in args.citations.split(",") if c.strip()],
+        agent=args.agent,
+        ttl_seconds=args.ttl_seconds if args.ttl_seconds > 0 else None,
+    )
+    return _format_memory_save(res)
+
+
+@mcp.tool()
+def atlas_memory_search(
+    query: str = "",
+    project: str = "",
+    tier: str = "",
+    limit: int = 10,
+) -> str:
+    """Hybrid FTS5 + Vector search across persistent cross-agent memory entries."""
+    args = _MemorySearchArgs(query=query, project=project, tier=tier, limit=limit)
+    res = get_atlas().memory.search_memories(
+        query=args.query, project=args.project, tier=args.tier, limit=args.limit,
+    )
+    return _format_memory_search(res)
+
+
+@mcp.tool()
+def atlas_handoff(
+    action: str = "load",
+    project: str = "default",
+    source_agent: str = "",
+    summary: str = "",
+    plan: str = "",
+    edited_files: str = "",
+    open_questions: str = "",
+    next_steps: str = "",
+) -> str:
+    """Save (``action="save"``) or load (``action="load"``) a structured cross-agent handoff packet across Cursor/Claude/Codex/Sagent.
+
+    Pass semicolon- or newline-separated items for ``plan``, ``edited_files``, ``open_questions``, and ``next_steps``.
+    """
+    args = _HandoffArgs(
+        action=action,
+        project=project,
+        source_agent=source_agent,
+        summary=summary,
+        plan=plan,
+        edited_files=edited_files,
+        open_questions=open_questions,
+        next_steps=next_steps,
+    )
+
+    def _split_items(raw: str) -> list[str]:
+        parts = [p.strip() for chunk in raw.splitlines() for p in chunk.split(";")]
+        return [p for p in parts if p]
+
+    if args.action.strip().lower() == "save":
+        if not args.summary.strip():
+            raise ValueError("Handoff save requires a non-empty summary.")
+        res = get_atlas().memory.save_handoff(
+            project=args.project,
+            source_agent=args.source_agent,
+            summary=args.summary,
+            plan=_split_items(args.plan),
+            edited_files=_split_items(args.edited_files),
+            open_questions=_split_items(args.open_questions),
+            next_steps=_split_items(args.next_steps),
+        )
+        return _format_handoff(res)
+    res = get_atlas().memory.load_latest_handoff(project=args.project)
+    return _format_handoff(res)
+
+
+def _format_git_context(res: GitContextResult) -> str:
+    if res.note:
+        return res.note
+    lines = [f"# Git Context: `{res.target or res.repo_root}` (branch=`{res.branch}`)"]
+    if res.commits:
+        lines.append(f"\n## Recent Commits ({len(res.commits)})")
+        for c in res.commits:
+            files = f" [{', '.join(c.files_changed[:4])}]" if c.files_changed else ""
+            lines.append(f"- `{c.sha}` ({c.date}, {c.author}): {c.subject}{files}")
+    if res.blame_excerpt:
+        lines.append(f"\n## Git Blame\n```\n{res.blame_excerpt}\n```")
+    if res.diff_excerpt:
+        lines.append(f"\n## Latest Diff / Stat\n```diff\n{res.diff_excerpt}\n```")
+    return "\n".join(lines)
+
+
+@mcp.tool()
+def atlas_git_context(
+    target: str = "",
+    repo_path: str = "",
+    limit: int = 12,
+    include_diff: bool = True,
+    blame_lines: str = "",
+) -> str:
+    """Inspect recent git history, diffs, and optional line-range blame (e.g. ``blame_lines="10,30"``) for any repo or file."""
+    args = _GitContextArgs(
+        target=target,
+        repo_path=repo_path,
+        limit=limit,
+        include_diff=include_diff,
+        blame_lines=blame_lines,
+    )
+    res = get_atlas().git_context(
+        target=args.target,
+        repo_path=args.repo_path,
+        limit=args.limit,
+        include_diff=args.include_diff,
+        blame_lines=args.blame_lines,
+    )
+    return _format_git_context(res)
+
+
+@mcp.tool()
+def atlas_oracle(
+    question: str,
+    sources: str = "",
+    project: str = "",
+    include_web: bool = False,
+    synthesize: bool = False,
+    limit: int = 12,
+) -> str:
+    """Multi-hop deep research across AST symbols, hybrid docs/papers/OpenAPI/HF, call-graph, agent memory, and optional web."""
+    args = _OracleArgs(
+        question=question,
+        sources=sources,
+        project=project,
+        include_web=include_web,
+        synthesize=synthesize,
+        limit=limit,
+    )
+    res = get_atlas().oracle(
+        args.question,
+        sources=args.sources,
+        project=args.project,
+        include_web=args.include_web,
+        synthesize=args.synthesize,
+        limit=args.limit,
+    )
+    return _format_oracle(res)
 
 
 @mcp.tool()
@@ -512,7 +938,7 @@ def atlas_research(question: str, sources: str = "", limit: int = 8) -> str:
 
 
 def main(argv: list[str] | None = None) -> None:
-    """Run the ``pkg-atlas`` MCP server (local ``stdio`` or hosted ``streamable-http``)."""
+    """Run the ``pkg-atlas`` MCP server (local ``stdio`` or hosted ``streamable-http``) with optional scoping & live file watch."""
     parser = argparse.ArgumentParser(prog="pkg-atlas")
     parser.add_argument(
         "--transport",
@@ -522,10 +948,29 @@ def main(argv: list[str] | None = None) -> None:
     )
     parser.add_argument("--host", default="127.0.0.1", help="Bind host for HTTP transports")
     parser.add_argument("--port", type=int, default=8000, help="Bind port for HTTP transports")
+    parser.add_argument(
+        "--scope",
+        default="",
+        help="Comma-separated source scope filter (e.g. 'priml,torch') to spin up a scoped zero-noise MCP server",
+    )
+    parser.add_argument(
+        "--watch",
+        action="append",
+        default=[],
+        help="Local directory path to watch and incrementally re-index live on file save (repeatable)",
+    )
     args = parser.parse_args(argv)
 
+    atlas = get_atlas()
+    if args.scope.strip():
+        atlas.set_scope([s.strip() for s in args.scope.split(",") if s.strip()])
+    for watch_path in args.watch:
+        p = Path(watch_path).expanduser().resolve()
+        if p.exists():
+            atlas.start_watching(p)
+
     # Pre-warm the index asynchronously so MCP initialize responds immediately.
-    threading.Thread(target=get_atlas().packages, daemon=True, name="atlas-prewarm").start()
+    threading.Thread(target=atlas.packages, daemon=True, name="atlas-prewarm").start()
     if args.transport == "stdio":
         mcp.run(transport="stdio")
     else:

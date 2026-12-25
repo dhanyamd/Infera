@@ -20,18 +20,24 @@ import os
 import threading
 import time
 from pathlib import Path
-from typing import Any
+from typing import Any, Sequence
 
+from lab.pkg_atlas.memory import AgentMemoryStore
 from lab.pkg_atlas.models import (
+    CallersResult,
     ConfigFieldSpec,
     DocsSearchResult,
     ExploreResult,
+    GitContextResult,
+    GrepResult,
+    ImpactResult,
     IndexSourcesResult,
     InspectResult,
     MethodSpec,
     ModuleSpec,
     ModulesResult,
     ModuleSummary,
+    OracleResult,
     PackageIndex,
     PackageOverview,
     PackagesResult,
@@ -43,6 +49,7 @@ from lab.pkg_atlas.models import (
     SymbolKind,
     SymbolSpec,
 )
+from lab.pkg_atlas.oracle import run_oracle
 from lab.pkg_atlas.sources import SourceLibrary
 
 
@@ -445,6 +452,7 @@ class PackageAtlas:
         *,
         cache_root: Path | None = None,
         store_path: Path | None = None,
+        scope: Sequence[str] | None = None,
     ) -> None:
         self._default_packages = (
             _discover_default_packages() if default_packages is None else default_packages
@@ -454,7 +462,23 @@ class PackageAtlas:
         self._enriched_symbols: set[str] = set()
         self._extra_roots: list[str] = []
         self.sources = SourceLibrary(cache_root=cache_root, store_path=store_path)
+        env_scope = [s.strip() for s in os.environ.get("PKG_ATLAS_SCOPE", "").split(",") if s.strip()]
+        self._scope: tuple[str, ...] = tuple(scope) if scope is not None else tuple(env_scope)
         self._lock = threading.RLock()
+
+    @property
+    def scope(self) -> tuple[str, ...]:
+        return self._scope
+
+    def set_scope(self, scope: Sequence[str]) -> None:
+        self._scope = tuple(s.strip() for s in scope if s.strip())
+
+    @property
+    def memory(self) -> AgentMemoryStore:
+        return self.sources.memory
+
+    def start_watching(self, root: Path, *, label: str = "") -> str:
+        return self.sources.start_watching(root, label=label)
 
     def _disk_cache_path(self, package_name: str, max_mtime: int) -> Path:
         base = Path.home() / ".cache" / "pkg-atlas"
@@ -1064,14 +1088,111 @@ class PackageAtlas:
 
     def search_docs(
         self,
-        *,
         query: str,
+        *,
         source: str = "",
-        mode: str = "bm25",
+        mode: str = "hybrid",
         limit: int = 10,
+        scope: Sequence[str] | None = None,
     ) -> DocsSearchResult:
         self._ensure_default_doc_sources()
-        return self.sources.search_docs(query=query, source=source, mode=mode, limit=limit)
+        eff_scope = tuple(scope) if scope is not None else (self._scope or None)
+        return self.sources.search_docs(
+            query=query, source=source, mode=mode, limit=limit, scope=eff_scope,
+        )
+
+    def grep_lines(
+        self,
+        pattern: str,
+        *,
+        source: str = "",
+        path_glob: str = "",
+        context_lines: int = 2,
+        case_sensitive: bool = False,
+        limit: int = 40,
+        scope: Sequence[str] | None = None,
+    ) -> GrepResult:
+        self._ensure_default_doc_sources()
+        eff_scope = tuple(scope) if scope is not None else (self._scope or None)
+        return self.sources.grep_lines(
+            pattern=pattern,
+            source=source,
+            path_glob=path_glob,
+            context_lines=context_lines,
+            case_sensitive=case_sensitive,
+            scope=eff_scope,
+            limit=limit,
+        )
+
+    def find_callers(
+        self,
+        symbol: str,
+        *,
+        source: str = "",
+        limit: int = 40,
+        scope: Sequence[str] | None = None,
+    ) -> CallersResult:
+        self._ensure_default_doc_sources()
+        eff_scope = tuple(scope) if scope is not None else (self._scope or None)
+        return self.sources.find_callers(symbol, source=source, scope=eff_scope, limit=limit)
+
+    def compute_impact(
+        self,
+        target: str,
+        *,
+        max_depth: int = 2,
+        source: str = "",
+        limit: int = 80,
+        scope: Sequence[str] | None = None,
+    ) -> ImpactResult:
+        self._ensure_default_doc_sources()
+        eff_scope = tuple(scope) if scope is not None else (self._scope or None)
+        return self.sources.compute_impact(
+            target, max_depth=max_depth, source=source, scope=eff_scope, limit=limit,
+        )
+
+    def git_context(
+        self,
+        *,
+        target: str = "",
+        repo_path: str = "",
+        limit: int = 12,
+        include_diff: bool = True,
+        blame_lines: str = "",
+    ) -> GitContextResult:
+        return self.sources.git_context(
+            target=target,
+            repo_path=repo_path,
+            limit=limit,
+            include_diff=include_diff,
+            blame_lines=blame_lines,
+        )
+
+    def oracle(
+        self,
+        question: str,
+        *,
+        sources: str = "",
+        project: str = "",
+        include_web: bool = False,
+        synthesize: bool = False,
+        limit: int = 12,
+        scope: Sequence[str] | None = None,
+    ) -> OracleResult:
+        """Multi-hop deep research across AST, Hybrid Docs, CodeGraph, Memory, and optional Web."""
+        self._ensure_default_doc_sources()
+        eff_scope = tuple(scope) if scope is not None else (self._scope or None)
+        src_list = [s.strip() for s in sources.split(",") if s.strip()] if sources.strip() else []
+        return run_oracle(
+            self,
+            question=question,
+            sources=src_list,
+            project=project,
+            scope=eff_scope,
+            include_web=include_web,
+            synthesize=synthesize,
+            limit=limit,
+        )
 
     def search_registry(
         self,
@@ -1090,7 +1211,7 @@ class PackageAtlas:
         sources: str = "",
         limit: int = 8,
     ) -> ResearchResult:
-        """Synthesize AST/MRO Python symbol hits with FTS5 docs/code/PDF evidence."""
+        """Synthesize AST/MRO Python symbol hits with hybrid vector + FTS5 docs/code/PDF evidence."""
         ingested = []
         errors: dict[str, str] = {}
         if sources.strip():
@@ -1098,7 +1219,7 @@ class PackageAtlas:
             ingested = idx_res.indexed
             errors = idx_res.errors
         sym_res = self.search(query=question, include_baselines=True, limit=limit)
-        doc_res = self.search_docs(query=question, mode="bm25", limit=limit)
+        doc_res = self.search_docs(query=question, mode="hybrid", limit=limit)
         return ResearchResult(
             question=question,
             ingested=ingested,

@@ -188,7 +188,22 @@ class SourceResult(AtlasBaseModel):
     note: str = ""
 
 
-SourceKind = Literal["local", "pypi", "npm", "crates", "github", "arxiv", "pdf", "web"]
+SourceKind = Literal[
+    "local",
+    "pypi",
+    "npm",
+    "crates",
+    "go",
+    "github",
+    "arxiv",
+    "doi",
+    "pdf",
+    "web",
+    "huggingface",
+    "openapi",
+    "vault",
+    "custom",
+]
 
 
 class DocChunk(AtlasBaseModel):
@@ -235,11 +250,13 @@ class IndexSourcesResult(AtlasBaseModel):
 
 
 class DocsSearchResult(AtlasBaseModel):
-    """Response payload for ``atlas_docs``."""
+    """Response payload for ``atlas_docs`` / ``atlas_hybrid_search``."""
 
     query: str
-    mode: Literal["bm25", "grep"] = "bm25"
+    mode: Literal["bm25", "hybrid", "semantic", "grep"] = "hybrid"
     source_filter: str = ""
+    embedding_provider: str = ""
+    reranker: str = ""
     total_matches: int = 0
     hits: list[DocHit] = Field(default_factory=list)
 
@@ -287,3 +304,191 @@ class ResearchResult(AtlasBaseModel):
     symbol_hits: list[SearchHit] = Field(default_factory=list)
     doc_hits: list[DocHit] = Field(default_factory=list)
     errors: dict[str, str] = Field(default_factory=dict)
+
+
+class GrepHit(AtlasBaseModel):
+    """Exact line-level regex match with surrounding context."""
+
+    source: str
+    rel_path: str
+    abs_path: str
+    lineno: int
+    line: str
+    context_before: list[str] = Field(default_factory=list)
+    context_after: list[str] = Field(default_factory=list)
+
+
+class GrepResult(AtlasBaseModel):
+    """Response payload for ``atlas_grep``."""
+
+    pattern: str
+    source_filter: str = ""
+    path_glob: str = ""
+    total_matches: int = 0
+    files_matched: int = 0
+    hits: list[GrepHit] = Field(default_factory=list)
+
+
+EdgeKind = Literal["calls", "imports", "inherits"]
+
+
+class CodeNode(AtlasBaseModel):
+    """AST symbol node indexed by tree-sitter across languages."""
+
+    source: str
+    rel_path: str
+    abs_path: str = ""
+    name: str
+    qualname: str
+    kind: str
+    language: str
+    start_line: int
+    end_line: int
+
+
+class CodeEdge(AtlasBaseModel):
+    """Directed relationship between two code symbols (call, import, or inheritance)."""
+
+    source: str
+    rel_path: str
+    src_symbol: str
+    dst_name: str
+    edge_kind: EdgeKind
+    lineno: int
+
+
+class CallersResult(AtlasBaseModel):
+    """Response payload for ``atlas_callers`` (callers + callees of a symbol)."""
+
+    symbol: str
+    definitions: list[CodeNode] = Field(default_factory=list)
+    callers: list[CodeEdge] = Field(default_factory=list)
+    callees: list[CodeEdge] = Field(default_factory=list)
+
+
+class ImpactNode(AtlasBaseModel):
+    """One symbol or file transitively affected by editing a target."""
+
+    depth: int
+    source: str
+    rel_path: str
+    symbol: str
+    via_edge: str
+    lineno: int = 0
+    is_test: bool = False
+
+
+class ImpactResult(AtlasBaseModel):
+    """Response payload for ``atlas_impact`` (ripple-effect / blast-radius graph)."""
+
+    target: str
+    max_depth: int = 2
+    definitions: list[CodeNode] = Field(default_factory=list)
+    affected_files: list[str] = Field(default_factory=list)
+    affected_tests: list[str] = Field(default_factory=list)
+    impact_nodes: list[ImpactNode] = Field(default_factory=list)
+
+
+MemoryTier = Literal["scratchpad", "episodic", "fact", "procedural", "handoff"]
+
+
+class MemoryEntry(AtlasBaseModel):
+    """Persistent cross-agent memory record stored in local SQLite."""
+
+    id: int = 0
+    project: str = "default"
+    tier: MemoryTier = "fact"
+    title: str = ""
+    content: str
+    tags: list[str] = Field(default_factory=list)
+    citations: list[str] = Field(default_factory=list)
+    agent: str = ""
+    created_at: float = 0.0
+    expires_at: float | None = None
+    score: float = 0.0
+
+
+class MemorySaveResult(AtlasBaseModel):
+    """Response payload for ``atlas_memory_save``."""
+
+    entry: MemoryEntry
+
+
+class MemorySearchResult(AtlasBaseModel):
+    """Response payload for ``atlas_memory_search``."""
+
+    query: str
+    project: str = ""
+    tier: str = ""
+    total_matches: int = 0
+    entries: list[MemoryEntry] = Field(default_factory=list)
+
+
+class HandoffPacket(AtlasBaseModel):
+    """Structured cross-agent handoff state shared between Cursor, Claude Code, Codex, and Sagent."""
+
+    id: int = 0
+    project: str = "default"
+    source_agent: str = ""
+    summary: str
+    plan: list[str] = Field(default_factory=list)
+    edited_files: list[str] = Field(default_factory=list)
+    open_questions: list[str] = Field(default_factory=list)
+    next_steps: list[str] = Field(default_factory=list)
+    created_at: float = 0.0
+
+
+class HandoffResult(AtlasBaseModel):
+    """Response payload for ``atlas_handoff``."""
+
+    action: Literal["saved", "loaded", "empty"]
+    handoff: HandoffPacket | None = None
+    history_count: int = 0
+
+
+class OracleCitation(AtlasBaseModel):
+    """Exact line-cited evidence snippet gathered by ``atlas_oracle``."""
+
+    cite_id: str
+    origin: Literal["code_symbol", "hybrid_doc", "code_graph", "memory", "web"]
+    source: str
+    location: str
+    score: float = 0.0
+    snippet: str = ""
+
+
+class OracleResult(AtlasBaseModel):
+    """Multi-hop deep research evidence tree returned by ``atlas_oracle``."""
+
+    question: str
+    sub_queries: list[str] = Field(default_factory=list)
+    scope: list[str] = Field(default_factory=list)
+    embedding_provider: str = ""
+    web_provider: str = ""
+    citations: list[OracleCitation] = Field(default_factory=list)
+    related_symbols: list[str] = Field(default_factory=list)
+    memory_hits: list[MemoryEntry] = Field(default_factory=list)
+    synthesis: str = ""
+    errors: dict[str, str] = Field(default_factory=dict)
+
+
+class GitCommitEntry(AtlasBaseModel):
+    """One commit summary extracted from local git history."""
+
+    sha: str
+    author: str
+    date: str
+    subject: str
+    files_changed: list[str] = Field(default_factory=list)
+
+
+class GitContextResult(AtlasBaseModel):
+    """Recent git history, file diffs, and optional blame returned by ``atlas_git_context``."""
+
+    repo_root: str = ""
+    target: str = ""
+    branch: str = ""
+    commits: list[GitCommitEntry] = Field(default_factory=list)
+    blame_excerpt: str = ""
+    diff_excerpt: str = ""
+    note: str = ""

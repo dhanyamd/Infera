@@ -37,6 +37,15 @@ def test_mcp_tool_schemas_are_flat_without_defs_or_refs() -> None:
         "atlas_source",
         "atlas_index",
         "atlas_docs",
+        "atlas_hybrid_search",
+        "atlas_grep",
+        "atlas_callers",
+        "atlas_impact",
+        "atlas_memory_save",
+        "atlas_memory_search",
+        "atlas_handoff",
+        "atlas_git_context",
+        "atlas_oracle",
         "atlas_explore",
         "atlas_registry",
         "atlas_research",
@@ -135,7 +144,7 @@ def test_mcp_stdio_protocol_roundtrip() -> None:
                 init_res = await session.initialize()
                 assert init_res.server_info.name == "pkg-atlas"
                 listed = await session.list_tools()
-                assert len(listed.tools) == 10
+                assert len(listed.tools) == 19
                 call_res = await session.call_tool("atlas_inspect", {"target": "configgle.Fig"})
                 text = "\n".join(c.text for c in call_res.content if getattr(c, "text", None))
                 assert "Fig" in text
@@ -368,3 +377,225 @@ def test_context_engine_fts5_persistence_multilang_crawler_registry_and_research
     assert {h.ecosystem for h in reg.hits} >= {"pypi", "npm", "crates", "github"}
     assert any(h.index_spec == "crates:burn" for h in reg.hits)
 
+
+
+def test_frontier_context_engine_hybrid_codegraph_grep_memory_connectors_scope_and_oracle(tmp_path) -> None:
+    """End-to-end verification of all frontier Context Engine v2 capabilities."""
+    # 1. Build a multi-language project (Python + JS + tests) + OpenAPI spec + Obsidian Vault
+    repo = tmp_path / "billing_service"
+    (repo / "src").mkdir(parents=True)
+    (repo / "tests").mkdir(parents=True)
+    (repo / "src" / "auth.py").write_text(
+        '''"""JWT credential verification."""
+
+def verify_jwt_token(token: str) -> bool:
+    """Validate bearer credential signature and expiry."""
+    return token.startswith("tok_") and len(token) > 8
+
+def enforce_session(header: str) -> bool:
+    return verify_jwt_token(header.replace("Bearer ", ""))
+''',
+        encoding="utf-8",
+    )
+    (repo / "src" / "checkout.py").write_text(
+        '''from auth import enforce_session
+
+def charge_invoice(header: str, amount_cents: int) -> str:
+    if not enforce_session(header):
+        raise PermissionError("invalid auth")
+    return f"charged:{amount_cents}"
+''',
+        encoding="utf-8",
+    )
+    (repo / "tests" / "test_checkout.py").write_text(
+        '''from checkout import charge_invoice
+
+def test_charge_invoice_ok():
+    assert charge_invoice("Bearer tok_12345678", 500) == "charged:500"
+''',
+        encoding="utf-8",
+    )
+    (repo / "src" / "client.js").write_text(
+        '''function submitPayment(hdr, amt) {
+  return charge_invoice(hdr, amt);
+}
+''',
+        encoding="utf-8",
+    )
+
+    # OpenAPI YAML spec
+    openapi_file = tmp_path / "billing_api.yaml"
+    openapi_file.write_text(
+        '''openapi: "3.0.3"
+info:
+  title: Billing API
+  version: "2.1"
+paths:
+  /v1/charges:
+    post:
+      tags: [Payments]
+      summary: Create a payment charge
+      parameters:
+        - name: Idempotency-Key
+          in: header
+          required: true
+          description: Prevents duplicate billing retries
+      responses:
+        "200":
+          description: Charge succeeded
+''',
+        encoding="utf-8",
+    )
+
+    # Obsidian Markdown Vault
+    vault_dir = tmp_path / "eng_vault"
+    vault_dir.mkdir()
+    (vault_dir / "postmortem.md").write_text(
+        "# Billing Outage\nSee [[Idempotency]] and #payments #incident.\n"
+        "Always enforce Idempotency-Key headers on /v1/charges retries.\n",
+        encoding="utf-8",
+    )
+
+    # Second unrelated repo to verify Scoped MCP isolation
+    other_repo = tmp_path / "weather_app"
+    other_repo.mkdir()
+    (other_repo / "forecast.py").write_text(
+        "def predict_rain(humidity: float) -> bool:\n    return humidity > 0.8\n",
+        encoding="utf-8",
+    )
+
+    atlas = PackageAtlas(
+        default_packages=(),
+        cache_root=tmp_path / "cache",
+        store_path=tmp_path / "ctx.sqlite",
+    )
+
+    # Ingest all 4 source kinds concurrently
+    ing = atlas.index_sources(
+        f"{repo}, openapi:{openapi_file}, vault:{vault_dir}, {other_repo}"
+    )
+    assert ing.errors == {}
+    kinds = {item.kind for item in ing.indexed}
+    assert {"local", "openapi", "vault"} <= kinds
+
+    # 2. Hybrid Vector + BM25 + Rerank search (conceptual query bridges "oauth login credential" -> verify_jwt_token)
+    hres = atlas.search_docs("oauth login credential verification", mode="hybrid", limit=5)
+    assert hres.mode == "hybrid"
+    assert hres.embedding_provider.startswith("local-hash-")
+    assert any("auth.py" in h.rel_path for h in hres.hits)
+
+    # OpenAPI & Vault hits are searchable via hybrid search
+    api_res = atlas.search_docs("Idempotency-Key create payment charge", mode="hybrid", limit=5)
+    assert any(h.source.startswith("openapi:") for h in api_res.hits)
+    vault_res = atlas.search_docs("Billing Outage Idempotency wikilinks", mode="hybrid", limit=5)
+    assert any(h.source.startswith("vault:") for h in vault_res.hits)
+
+    # 3. Exact Line-Level Regex Grep with Context Lines & Glob Filter
+    gres = atlas.grep_lines(r"raise\s+PermissionError", path_glob="*.py", context_lines=1)
+    assert gres.total_matches == 1
+    assert gres.files_matched == 1
+    assert gres.hits[0].rel_path.endswith("checkout.py")
+    assert gres.hits[0].lineno == 5
+    assert len(gres.hits[0].context_before) == 1
+    assert len(gres.hits[0].context_after) == 1
+
+    # 4. Multi-Language tree-sitter Call Graph + Transitive BFS Ripple-Effect Impact Analysis
+    callers = atlas.find_callers("verify_jwt_token")
+    assert any(d.name == "verify_jwt_token" for d in callers.definitions)
+    assert any(e.src_symbol == "enforce_session" and e.edge_kind == "calls" for e in callers.callers)
+
+    # Cross-language caller (JS calling charge_invoice)
+    charge_callers = atlas.find_callers("charge_invoice")
+    assert any(e.rel_path.endswith("client.js") and e.src_symbol == "submitPayment" for e in charge_callers.callers)
+
+    # Multi-hop ripple effect: verify_jwt_token -> enforce_session -> charge_invoice -> test_checkout.py & client.js
+    impact = atlas.compute_impact("verify_jwt_token", max_depth=3)
+    assert any("test_checkout.py" in t for t in impact.affected_tests)
+    assert any("checkout.py" in f for f in impact.affected_files)
+    assert any("client.js" in f for f in impact.affected_files)
+
+    # 5. Scoped MCP isolation: scope strictly to "billing_service" hides weather_app
+    atlas.set_scope(["billing_service"])
+    scoped_rain = atlas.search_docs("predict_rain humidity", mode="hybrid", limit=5)
+    assert all("weather_app" not in h.source for h in scoped_rain.hits)
+    atlas.set_scope([])
+    unscoped_rain = atlas.search_docs("predict_rain humidity", mode="hybrid", limit=5)
+    assert any("weather_app" in h.source for h in unscoped_rain.hits)
+
+    # 6. Cross-Agent Tiered Memory & Handoff Packets
+    saved = atlas.memory.save_memory(
+        project="billing",
+        tier="procedural",
+        title="Idempotency convention",
+        content="Always pass Idempotency-Key header when retrying /v1/charges.",
+        tags=["billing", "convention"],
+        citations=["openapi:billing-api"],
+        agent="cursor",
+    )
+    assert saved.entry.id > 0
+    found_mem = atlas.memory.search_memories(query="retry payment header convention", project="billing")
+    assert any("Idempotency-Key" in e.content for e in found_mem.entries)
+
+    ho_save = atlas.memory.save_handoff(
+        project="billing",
+        source_agent="cursor",
+        summary="Audited JWT auth and checkout retry flow.",
+        plan=["Add token expiry check", "Add unit tests"],
+        edited_files=["src/auth.py", "tests/test_checkout.py"],
+        open_questions=["Should expired tokens return 401 or 403?"],
+        next_steps=["Wire 401 handler in checkout.py"],
+    )
+    assert ho_save.action == "saved"
+    ho_load = atlas.memory.load_latest_handoff(project="billing")
+    assert ho_load.action == "loaded" and ho_load.handoff is not None
+    assert ho_load.handoff.source_agent == "cursor"
+    assert "Wire 401 handler in checkout.py" in ho_load.handoff.next_steps
+
+    # 7. Multi-Hop Oracle Deep Research (combines hybrid docs + code graph + memory with exact citations)
+    ores = atlas.oracle(
+        "How does `verify_jwt_token` affect `charge_invoice` and billing retries?",
+        project="billing",
+        include_web=False,
+        limit=12,
+    )
+    origins = {c.origin for c in ores.citations}
+    assert "hybrid_doc" in origins
+    assert "code_graph" in origins
+    assert "memory" in origins
+    assert len(ores.sub_queries) >= 1
+
+    # 8. Structured Research Data (.parquet + .jsonl) & Git Context
+    import pyarrow as pa
+    import pyarrow.parquet as pq
+
+    data_dir = tmp_path / "assay_data"
+    data_dir.mkdir()
+    tbl = pa.table({"compound_id": ["CMP-1", "CMP-2"], "ic50_nm": [12.4, 88.1]})
+    pq.write_table(tbl, data_dir / "kinase_screen.parquet")
+    (data_dir / "runs.jsonl").write_text(
+        '{"trial": 1, "val_ppl": 40.19, "optimizer": "Fluon-Const"}\n'
+        '{"trial": 2, "val_ppl": 41.61, "optimizer": "Muon-Keller"}\n',
+        encoding="utf-8",
+    )
+    d_ing = atlas.index_sources(str(data_dir), label="assay_data")
+    assert d_ing.errors == {}
+    pq_hits = atlas.search_docs("ic50_nm compound_id kinase_screen", source="assay_data", mode="hybrid", limit=3)
+    assert any("kinase_screen.parquet" in h.rel_path for h in pq_hits.hits)
+    jl_hits = atlas.search_docs("Fluon-Const val_ppl optimizer", source="assay_data", mode="hybrid", limit=3)
+    assert any("runs.jsonl" in h.rel_path for h in jl_hits.hits)
+
+    # Git history context on Infera repo itself
+    git_res = atlas.git_context(target="README.md", limit=3)
+    assert git_res.branch
+    assert len(git_res.commits) >= 1
+
+    # Pluggable domain-agnostic custom connector registry (zero hardcoded domains)
+    custom_dir = tmp_path / "custom_ext"
+    custom_dir.mkdir()
+    (custom_dir / "note.md").write_text("# Custom Connector\nThermodynamic equilibrium constant.\n", encoding="utf-8")
+    atlas.sources.register_connector("ext", lambda spec: (f"ext:{spec}", "custom", custom_dir))
+    c_ing = atlas.index_sources("ext:thermo")
+    assert c_ing.errors == {}
+    assert any(i.kind == "custom" and i.source == "ext:thermo" for i in c_ing.indexed)
+    c_hits = atlas.search_docs("thermodynamic equilibrium", source="ext:thermo", mode="hybrid", limit=2)
+    assert len(c_hits.hits) >= 1

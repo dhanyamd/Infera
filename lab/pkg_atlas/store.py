@@ -1,7 +1,8 @@
-"""Persistent SQLite FTS5 + incremental file-sync store for ``pkg-atlas``."""
+"""Persistent SQLite FTS5 + Hybrid Vector + Line-Grep store for ``pkg-atlas``."""
 
 from __future__ import annotations
 
+import fnmatch
 import json
 import re
 import sqlite3
@@ -9,9 +10,20 @@ import threading
 import time
 from collections import Counter
 from pathlib import Path
-from typing import Iterable
+from typing import Iterable, Sequence
 
-from lab.pkg_atlas.models import DocChunk, DocHit, IndexedSourceInfo
+import numpy as np
+
+from lab.pkg_atlas.models import DocChunk, DocHit, GrepHit, GrepResult, IndexedSourceInfo
+from lab.pkg_atlas.vectors import (
+    EmbeddingProvider,
+    VoyageEmbeddingProvider,
+    local_rerank_score,
+    pack_vector,
+    rrf_fuse,
+    select_embedding_provider,
+    unpack_vector,
+)
 
 _FTS_TOKEN_RE = re.compile(r"[a-zA-Z0-9_]+")
 
@@ -38,20 +50,35 @@ def _fts_query_expr(query: str) -> str:
     terms = [t for t in _FTS_TOKEN_RE.findall(query) if len(t) > 1 or t.isdigit()]
     if not terms:
         return ""
-    # Prefix-OR allows Porter stemming + partial identifier matching, BM25 ranks full coverage highest
     return " OR ".join(f'"{t}"*' for t in terms[:12])
 
 
 class FTSChunkStore:
-    """Thread-safe persistent SQLite FTS5 chunk store with incremental file sync."""
+    """Thread-safe persistent SQLite FTS5 + dense vector + regex grep store."""
 
-    def __init__(self, db_path: Path) -> None:
+    def __init__(
+        self,
+        db_path: Path,
+        *,
+        embedder: EmbeddingProvider | None = None,
+    ) -> None:
         self._db_path = db_path
         self._lock = threading.RLock()
+        self._embedder = embedder or select_embedding_provider()
         db_path.parent.mkdir(parents=True, exist_ok=True)
         self._conn = sqlite3.connect(str(db_path), check_same_thread=False)
         self._conn.row_factory = sqlite3.Row
         self._init_schema()
+
+    @property
+    def embedder(self) -> EmbeddingProvider:
+        return self._embedder
+
+    @property
+    def reranker_name(self) -> str:
+        if isinstance(self._embedder, VoyageEmbeddingProvider):
+            return "voyage:rerank-2-lite"
+        return "local-proximity-symbol"
 
     def _init_schema(self) -> None:
         with self._lock:
@@ -87,6 +114,12 @@ class FTSChunkStore:
                     text TEXT NOT NULL
                 );
                 CREATE INDEX IF NOT EXISTS idx_chunks_source_file ON chunks(source, rel_path);
+                CREATE TABLE IF NOT EXISTS chunk_vectors (
+                    chunk_id INTEGER PRIMARY KEY,
+                    embedder TEXT NOT NULL,
+                    dim INTEGER NOT NULL,
+                    vector BLOB NOT NULL
+                );
                 CREATE VIRTUAL TABLE IF NOT EXISTS chunks_fts USING fts5(
                     source,
                     rel_path,
@@ -103,15 +136,16 @@ class FTSChunkStore:
                 CREATE TRIGGER IF NOT EXISTS chunks_ad AFTER DELETE ON chunks BEGIN
                     INSERT INTO chunks_fts(chunks_fts, rowid, source, rel_path, title, text)
                     VALUES ('delete', old.id, old.source, old.rel_path, old.title, old.text);
+                    DELETE FROM chunk_vectors WHERE chunk_id = old.id;
                 END;
                 """
             )
             self._conn.commit()
 
-    def list_sources(self) -> list[IndexedSourceInfo]:
+    def list_sources(self, *, scope: Sequence[str] | None = None) -> list[IndexedSourceInfo]:
         with self._lock:
             rows = self._conn.execute("SELECT * FROM sources ORDER BY source").fetchall()
-            return [
+            out = [
                 IndexedSourceInfo(
                     source=r["source"],
                     kind=r["kind"],
@@ -122,6 +156,13 @@ class FTSChunkStore:
                 )
                 for r in rows
             ]
+            if scope:
+                low_scope = [s.lower() for s in scope]
+                out = [
+                    info for info in out
+                    if any(sc in info.source.lower() for sc in low_scope)
+                ]
+            return out
 
     def get_source(self, source: str) -> IndexedSourceInfo | None:
         with self._lock:
@@ -156,7 +197,23 @@ class FTSChunkStore:
         changed_chunks: dict[str, list[DocChunk]],
         removed_paths: Iterable[str],
     ) -> IndexedSourceInfo:
-        """Apply incremental inserts/deletes for changed & removed files inside one transaction."""
+        """Apply incremental inserts/deletes + dense vector embeddings inside one transaction."""
+        flat_chunks: list[DocChunk] = []
+        for chunks in changed_chunks.values():
+            flat_chunks.extend(chunks)
+
+        # Precompute dense embeddings outside DB write lock when possible
+        vectors_mat: np.ndarray | None = None
+        if flat_chunks:
+            embed_inputs = [
+                f"{c.rel_path} {c.title}\n{c.text[:3500]}"
+                for c in flat_chunks
+            ]
+            try:
+                vectors_mat = self._embedder.embed_documents(embed_inputs)
+            except Exception:
+                vectors_mat = None
+
         with self._lock:
             to_delete = set(removed_paths) | set(changed_chunks)
             for rel in to_delete:
@@ -175,15 +232,24 @@ class FTSChunkStore:
                         "VALUES (?, ?, ?, ?, ?)",
                         (source, rel, abs_p, mtime_ns, size_b),
                     )
-            for rel, chunks in changed_chunks.items():
-                self._conn.executemany(
+
+            vec_rows: list[tuple[int, str, int, bytes]] = []
+            for idx, c in enumerate(flat_chunks):
+                cur = self._conn.execute(
                     "INSERT INTO chunks(source, rel_path, abs_path, title, start_line, end_line, text) "
                     "VALUES (?, ?, ?, ?, ?, ?, ?)",
-                    [
-                        (c.source, c.rel_path, c.abs_path, c.title, c.start_line, c.end_line, c.text)
-                        for c in chunks
-                    ],
+                    (c.source, c.rel_path, c.abs_path, c.title, c.start_line, c.end_line, c.text),
                 )
+                cid = int(cur.lastrowid or 0)
+                if vectors_mat is not None and idx < vectors_mat.shape[0]:
+                    vec_rows.append((cid, self._embedder.name, self._embedder.dim, pack_vector(vectors_mat[idx])))
+
+            if vec_rows:
+                self._conn.executemany(
+                    "INSERT OR REPLACE INTO chunk_vectors(chunk_id, embedder, dim, vector) VALUES (?, ?, ?, ?)",
+                    vec_rows,
+                )
+
             file_cnt = self._conn.execute(
                 "SELECT COUNT(*) FROM files WHERE source = ?", (source,),
             ).fetchone()[0]
@@ -205,30 +271,69 @@ class FTSChunkStore:
                 python_packages=list(python_packages),
             )
 
+    def _scope_sql(
+        self,
+        *,
+        col: str,
+        source: str = "",
+        scope: Sequence[str] | None = None,
+    ) -> tuple[str, list[object]]:
+        parts: list[str] = []
+        params: list[object] = []
+        if source:
+            parts.append(f"lower({col}) LIKE ?")
+            params.append(f"%{source.lower()}%")
+        if scope:
+            ors = [f"lower({col}) LIKE ?" for _ in scope]
+            parts.append("(" + " OR ".join(ors) + ")")
+            params.extend(f"%{s.lower()}%" for s in scope)
+        if not parts:
+            return "", []
+        return " AND " + " AND ".join(parts), params
+
+    def _backfill_missing_vectors(self, chunk_rows: Sequence[sqlite3.Row]) -> None:
+        missing = [r for r in chunk_rows if r["vector"] is None or r["embedder"] != self._embedder.name]
+        if not missing:
+            return
+        texts = [f"{r['rel_path']} {r['title']}\n{r['text'][:3500]}" for r in missing]
+        try:
+            mat = self._embedder.embed_documents(texts)
+        except Exception:
+            return
+        with self._lock:
+            self._conn.executemany(
+                "INSERT OR REPLACE INTO chunk_vectors(chunk_id, embedder, dim, vector) VALUES (?, ?, ?, ?)",
+                [
+                    (int(r["id"]), self._embedder.name, self._embedder.dim, pack_vector(mat[i]))
+                    for i, r in enumerate(missing)
+                    if i < mat.shape[0]
+                ],
+            )
+            self._conn.commit()
+
     def search(
         self,
         *,
         query: str,
         source: str = "",
-        mode: str = "bm25",
+        mode: str = "hybrid",
         limit: int = 10,
+        scope: Sequence[str] | None = None,
     ) -> tuple[int, list[DocHit]]:
+        """Search indexed chunks using ``hybrid`` (BM25+Vector+RRF+Rerank), ``semantic``, ``bm25``, or ``grep``."""
         with self._lock:
+            sc_sql, sc_params = self._scope_sql(col="c.source", source=source, scope=scope)
+
             if mode == "grep":
                 try:
                     rx = re.compile(query, re.I)
                 except re.error:
                     rx = re.compile(re.escape(query), re.I)
-                if source:
-                    rows = self._conn.execute(
-                        "SELECT source, rel_path, abs_path, title, start_line, end_line, text "
-                        "FROM chunks WHERE lower(source) LIKE ?",
-                        (f"%{source.lower()}%",),
-                    ).fetchall()
-                else:
-                    rows = self._conn.execute(
-                        "SELECT source, rel_path, abs_path, title, start_line, end_line, text FROM chunks"
-                    ).fetchall()
+                rows = self._conn.execute(
+                    f"SELECT c.source, c.rel_path, c.abs_path, c.title, c.start_line, c.end_line, c.text "
+                    f"FROM chunks c WHERE 1=1{sc_sql}",
+                    sc_params,
+                ).fetchall()
                 hits: list[DocHit] = []
                 for r in rows:
                     matches = rx.findall(r["text"])
@@ -246,38 +351,215 @@ class FTSChunkStore:
                 hits.sort(key=lambda h: (-h.score, h.source, h.rel_path, h.start_line))
                 return len(hits), hits[:limit]
 
-            expr = _fts_query_expr(query)
-            if not expr:
-                return 0, []
-            sql = (
-                "SELECT c.source, c.rel_path, c.abs_path, c.title, c.start_line, c.end_line, c.text, "
-                "bm25(chunks_fts, 0.5, 2.0, 2.5, 1.0) AS rank "
-                "FROM chunks_fts JOIN chunks c ON c.id = chunks_fts.rowid "
-                "WHERE chunks_fts MATCH ? "
-            )
-            params: list[object] = [expr]
-            if source:
-                sql += "AND lower(c.source) LIKE ? "
-                params.append(f"%{source.lower()}%")
-            sql += "ORDER BY rank LIMIT ?"
-            params.append(max(limit * 4, 40))
+            # 1. BM25 lexical candidates
+            bm25_ids: list[int] = []
+            bm25_scores: dict[int, float] = {}
+            row_cache: dict[int, sqlite3.Row] = {}
+            if mode in ("bm25", "hybrid"):
+                expr = _fts_query_expr(query)
+                if expr:
+                    rows = self._conn.execute(
+                        "SELECT c.id, c.source, c.rel_path, c.abs_path, c.title, c.start_line, c.end_line, c.text, "
+                        "bm25(chunks_fts, 0.5, 2.0, 2.5, 1.0) AS rank "
+                        f"FROM chunks_fts JOIN chunks c ON c.id = chunks_fts.rowid "
+                        f"WHERE chunks_fts MATCH ?{sc_sql} ORDER BY rank LIMIT ?",
+                        [expr, *sc_params, max(limit * 6, 60)],
+                    ).fetchall()
+                    for r in rows:
+                        cid = int(r["id"])
+                        row_cache[cid] = r
+                        bm25_ids.append(cid)
+                        bm25_scores[cid] = max(0.01, -float(r["rank"]))
 
-            rows = self._conn.execute(sql, params).fetchall()
-            q_tri = _trigrams(query)
-            scored: list[DocHit] = []
-            for r in rows:
-                bm25_pos = max(0.01, -float(r["rank"]))
-                tri_bonus = _trigram_cosine(q_tri, f"{r['rel_path']} {r['title']} {r['text']}")
-                combined = round(bm25_pos + 3.0 * tri_bonus, 3)
-                scored.append(DocHit(
-                    score=combined,
-                    source=r["source"],
-                    rel_path=r["rel_path"],
-                    abs_path=r["abs_path"],
-                    title=r["title"],
-                    start_line=r["start_line"],
-                    end_line=r["end_line"],
-                    snippet=r["text"][:700],
-                ))
-            scored.sort(key=lambda h: (-h.score, h.source, h.rel_path, h.start_line))
-            return len(scored), scored[:limit]
+            if mode == "bm25":
+                q_tri = _trigrams(query)
+                scored_bm25: list[DocHit] = []
+                for cid in bm25_ids:
+                    r = row_cache[cid]
+                    tri_bonus = _trigram_cosine(q_tri, f"{r['rel_path']} {r['title']} {r['text']}")
+                    combined = round(bm25_scores[cid] + 3.0 * tri_bonus, 3)
+                    scored_bm25.append(DocHit(
+                        score=combined,
+                        source=r["source"],
+                        rel_path=r["rel_path"],
+                        abs_path=r["abs_path"],
+                        title=r["title"],
+                        start_line=r["start_line"],
+                        end_line=r["end_line"],
+                        snippet=r["text"][:700],
+                    ))
+                scored_bm25.sort(key=lambda h: (-h.score, h.source, h.rel_path, h.start_line))
+                return len(scored_bm25), scored_bm25[:limit]
+
+            # 2. Dense vector candidates (semantic + hybrid)
+            vec_ids: list[int] = []
+            vec_sims: dict[int, float] = {}
+            try:
+                q_vec = self._embedder.embed_query(query)
+                cand_rows = self._conn.execute(
+                    "SELECT c.id, c.source, c.rel_path, c.abs_path, c.title, c.start_line, c.end_line, c.text, "
+                    "v.embedder, v.dim, v.vector "
+                    f"FROM chunks c LEFT JOIN chunk_vectors v ON v.chunk_id = c.id "
+                    f"WHERE 1=1{sc_sql}",
+                    sc_params,
+                ).fetchall()
+                # Lazily backfill vectors if a legacy DB was upgraded or embedder switched
+                if cand_rows and any(r["vector"] is None or r["embedder"] != self._embedder.name for r in cand_rows):
+                    self._backfill_missing_vectors(cand_rows)
+                    cand_rows = self._conn.execute(
+                        "SELECT c.id, c.source, c.rel_path, c.abs_path, c.title, c.start_line, c.end_line, c.text, "
+                        "v.embedder, v.dim, v.vector "
+                        f"FROM chunks c LEFT JOIN chunk_vectors v ON v.chunk_id = c.id "
+                        f"WHERE 1=1{sc_sql}",
+                        sc_params,
+                    ).fetchall()
+
+                dim = self._embedder.dim
+                ids_arr: list[int] = []
+                vecs_list: list[np.ndarray] = []
+                for r in cand_rows:
+                    cid = int(r["id"])
+                    row_cache.setdefault(cid, r)
+                    blob = r["vector"]
+                    if blob and r["embedder"] == self._embedder.name and int(r["dim"]) == dim:
+                        ids_arr.append(cid)
+                        vecs_list.append(unpack_vector(blob, dim))
+
+                if vecs_list:
+                    mat = np.vstack(vecs_list)
+                    sims = mat @ q_vec
+                    top_n = min(len(ids_arr), max(limit * 6, 60))
+                    top_idx = np.argpartition(sims, -top_n)[-top_n:]
+                    top_idx = top_idx[np.argsort(sims[top_idx])[::-1]]
+                    for i in top_idx:
+                        sim = float(sims[i])
+                        if sim > 0.05:
+                            cid = ids_arr[int(i)]
+                            vec_ids.append(cid)
+                            vec_sims[cid] = sim
+            except Exception:
+                vec_ids = []
+
+            if mode == "semantic":
+                pool_ids = vec_ids[: max(limit * 3, 25)]
+                base_map = {cid: vec_sims.get(cid, 0.0) for cid in pool_ids}
+            else:
+                fused = rrf_fuse([bm25_ids, vec_ids], weights=[1.25, 1.0], k=60)
+                pool_ids = sorted(fused, key=lambda cid: -fused[cid])[: max(limit * 3, 25)]
+                base_map = {cid: fused[cid] * 60.0 for cid in pool_ids}
+
+            if not pool_ids:
+                return 0, []
+
+            # 3. Rerank top pool (Voyage rerank-2-lite when available, else local proximity+symbol reranker)
+            final_scores: dict[int, float] = {}
+            if isinstance(self._embedder, VoyageEmbeddingProvider) and len(pool_ids) > 1:
+                try:
+                    docs_text = [
+                        f"{row_cache[cid]['rel_path']} {row_cache[cid]['title']}\n{row_cache[cid]['text'][:2500]}"
+                        for cid in pool_ids
+                    ]
+                    reranked = self._embedder.rerank(query, docs_text, top_k=len(pool_ids))
+                    for idx_in_pool, rel_score in reranked:
+                        cid = pool_ids[idx_in_pool]
+                        final_scores[cid] = round(rel_score * 10.0, 4)
+                except Exception:
+                    final_scores = {}
+
+            if not final_scores:
+                for cid in pool_ids:
+                    r = row_cache[cid]
+                    final_scores[cid] = local_rerank_score(
+                        query,
+                        title=r["title"],
+                        rel_path=r["rel_path"],
+                        text=r["text"],
+                        base_score=base_map[cid],
+                    )
+
+            ranked = sorted(final_scores, key=lambda cid: -final_scores[cid])
+            out_hits = [
+                DocHit(
+                    score=final_scores[cid],
+                    source=row_cache[cid]["source"],
+                    rel_path=row_cache[cid]["rel_path"],
+                    abs_path=row_cache[cid]["abs_path"],
+                    title=row_cache[cid]["title"],
+                    start_line=row_cache[cid]["start_line"],
+                    end_line=row_cache[cid]["end_line"],
+                    snippet=row_cache[cid]["text"][:750],
+                )
+                for cid in ranked[:limit]
+            ]
+            total_cands = len(set(bm25_ids) | set(vec_ids))
+            return total_cands, out_hits
+
+    def grep_lines(
+        self,
+        *,
+        pattern: str,
+        source: str = "",
+        path_glob: str = "",
+        context_lines: int = 2,
+        case_sensitive: bool = False,
+        scope: Sequence[str] | None = None,
+        limit: int = 40,
+    ) -> GrepResult:
+        """Exact line-level regex search across all indexed files with before/after context."""
+        flags = 0 if case_sensitive else re.I
+        try:
+            rx = re.compile(pattern, flags)
+        except re.error:
+            rx = re.compile(re.escape(pattern), flags)
+
+        with self._lock:
+            sc_sql, sc_params = self._scope_sql(col="source", source=source, scope=scope)
+            file_rows = self._conn.execute(
+                f"SELECT source, rel_path, abs_path FROM files WHERE 1=1{sc_sql} ORDER BY source, rel_path",
+                sc_params,
+            ).fetchall()
+
+        hits: list[GrepHit] = []
+        matched_files: set[str] = set()
+        total_matches = 0
+        ctx = max(0, min(context_lines, 6))
+
+        for fr in file_rows:
+            rel = fr["rel_path"]
+            if path_glob and not (fnmatch.fnmatch(rel, path_glob) or fnmatch.fnmatch(Path(rel).name, path_glob)):
+                continue
+            abs_p = Path(fr["abs_path"])
+            if not abs_p.is_file():
+                continue
+            try:
+                lines = abs_p.read_text(encoding="utf-8", errors="replace").splitlines()
+            except OSError:
+                continue
+            file_had_hit = False
+            for idx, line in enumerate(lines):
+                if rx.search(line):
+                    total_matches += 1
+                    file_had_hit = True
+                    if len(hits) < limit:
+                        before = [lines[j][:240] for j in range(max(0, idx - ctx), idx)]
+                        after = [lines[j][:240] for j in range(idx + 1, min(len(lines), idx + 1 + ctx))]
+                        hits.append(GrepHit(
+                            source=fr["source"],
+                            rel_path=rel,
+                            abs_path=str(abs_p),
+                            lineno=idx + 1,
+                            line=line[:320],
+                            context_before=before,
+                            context_after=after,
+                        ))
+            if file_had_hit:
+                matched_files.add(f"{fr['source']}:{rel}")
+
+        return GrepResult(
+            pattern=pattern,
+            source_filter=source,
+            path_glob=path_glob,
+            total_matches=total_matches,
+            files_matched=len(matched_files),
+            hits=hits,
+        )

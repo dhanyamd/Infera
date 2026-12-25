@@ -17,7 +17,10 @@ from __future__ import annotations
 import csv
 import hashlib
 import io
+import json
+import os
 import re
+import subprocess
 import tarfile
 import threading
 import tomllib
@@ -25,16 +28,26 @@ import xml.etree.ElementTree as ET
 import zipfile
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from typing import Iterable
-from urllib.parse import urljoin, urlparse
+from typing import Callable, Iterable, Sequence
+from urllib.parse import quote, urljoin, urlparse
 
 import httpx2
 import pypdfium2
+import yaml
 
+from lab.pkg_atlas.codegraph import CodeGraphStore, analyze_file_ast
+from lab.pkg_atlas.memory import AgentMemoryStore
 from lab.pkg_atlas.models import (
+    CallersResult,
+    CodeEdge,
+    CodeNode,
     DocChunk,
     DocsSearchResult,
     ExploreResult,
+    GitCommitEntry,
+    GitContextResult,
+    GrepResult,
+    ImpactResult,
     IndexedSourceInfo,
     IndexSourcesResult,
     RegistryHit,
@@ -44,7 +57,99 @@ from lab.pkg_atlas.models import (
 from lab.pkg_atlas.store import FTSChunkStore
 
 _CACHE_ROOT = Path.home() / ".cache" / "pkg-atlas" / "remote"
-_USER_AGENT = "pkg-atlas/0.1 (https://github.com/dhanyamd/Infera)"
+_USER_AGENT = "pkg-atlas/0.2 (https://github.com/dhanyamd/Infera)"
+_WIKILINK_RE = re.compile(r"\[\[([^\[\]|]+)(?:\|[^\[\]]+)?\]\]")
+_TAG_RE = re.compile(r"(?<!\w)#([a-zA-Z][a-zA-Z0-9_/-]{1,40})")
+
+
+def _github_headers() -> dict[str, str]:
+    headers = {"Accept": "application/vnd.github+json", "User-Agent": _USER_AGENT}
+    if token := (os.environ.get("GITHUB_TOKEN") or os.environ.get("GH_TOKEN") or "").strip():
+        headers["Authorization"] = f"Bearer {token}"
+    return headers
+
+
+def _format_vault_note(path: Path, raw_text: str) -> str:
+    """Annotate Obsidian/Markdown vault notes with extracted tags and [[wikilinks]]."""
+    links = sorted(set(_WIKILINK_RE.findall(raw_text)))
+    tags = sorted(set(_TAG_RE.findall(raw_text)))
+    header_parts: list[str] = []
+    if tags:
+        header_parts.append("Tags: " + ", ".join(f"#{t}" for t in tags[:25]))
+    if links:
+        header_parts.append("Wikilinks: " + ", ".join(f"[[{l}]]" for l in links[:30]))
+    if not header_parts:
+        return raw_text
+    return "\n".join(header_parts) + "\n\n" + raw_text
+
+
+def _render_openapi_markdown(spec: dict[str, object], origin: str) -> list[tuple[str, str]]:
+    """Convert an OpenAPI 3.x / Swagger 2.0 document into endpoint-grouped Markdown files."""
+    info = spec.get("info") if isinstance(spec.get("info"), dict) else {}
+    title = str(info.get("title") or origin)
+    version = str(info.get("version") or "")
+    desc = str(info.get("description") or "").strip()
+    servers = spec.get("servers") if isinstance(spec.get("servers"), list) else []
+    base_urls = [str(s.get("url")) for s in servers if isinstance(s, dict) and s.get("url")]
+
+    overview_lines = [f"# {title} {version}".strip(), f"Source: {origin}"]
+    if base_urls:
+        overview_lines.append("Servers: " + ", ".join(base_urls[:5]))
+    if desc:
+        overview_lines.extend(["", desc[:3000]])
+
+    paths_obj = spec.get("paths") if isinstance(spec.get("paths"), dict) else {}
+    endpoint_files: list[tuple[str, str]] = [("00_overview.md", "\n".join(overview_lines) + "\n")]
+    by_tag: dict[str, list[str]] = {}
+    for route, methods in paths_obj.items():
+        if not isinstance(methods, dict):
+            continue
+        for method, op in methods.items():
+            if method.lower() not in {"get", "post", "put", "patch", "delete", "head", "options"} or not isinstance(op, dict):
+                continue
+            tags = op.get("tags") if isinstance(op.get("tags"), list) and op.get("tags") else ["endpoints"]
+            tag = str(tags[0])
+            summary = str(op.get("summary") or op.get("operationId") or "").strip()
+            op_desc = str(op.get("description") or "").strip()
+            params = op.get("parameters") if isinstance(op.get("parameters"), list) else []
+            block = [f"## {method.upper()} {route}"]
+            if summary:
+                block.append(f"Summary: {summary}")
+            if op_desc:
+                block.append(op_desc[:1000])
+            if params:
+                p_lines = []
+                for p in params[:20]:
+                    if isinstance(p, dict):
+                        pname = p.get("name", "?")
+                        pin = p.get("in", "")
+                        preq = "required" if p.get("required") else "optional"
+                        pdesc = str(p.get("description") or "").replace("\n", " ")[:120]
+                        p_lines.append(f"- `{pname}` ({pin}, {preq}): {pdesc}")
+                if p_lines:
+                    block.append("Parameters:\n" + "\n".join(p_lines))
+            req_body = op.get("requestBody")
+            if isinstance(req_body, dict):
+                block.append("RequestBody: " + json.dumps(req_body)[:800])
+            responses = op.get("responses")
+            if isinstance(responses, dict):
+                resp_keys = ", ".join(f"{k}: {str((v or {}).get('description', ''))[:80]}" for k, v in list(responses.items())[:8] if isinstance(v, dict))
+                if resp_keys:
+                    block.append(f"Responses: {resp_keys}")
+            by_tag.setdefault(tag, []).append("\n".join(block))
+
+    for idx, (tag, blocks) in enumerate(sorted(by_tag.items()), start=1):
+        slug = re.sub(r"[^a-zA-Z0-9._-]+", "_", tag).strip("_") or "endpoints"
+        endpoint_files.append((f"{idx:02d}_{slug}.md", f"# Tag: {tag}\n\n" + "\n\n---\n\n".join(blocks) + "\n"))
+
+    comps = spec.get("components") if isinstance(spec.get("components"), dict) else {}
+    schemas = comps.get("schemas") if isinstance(comps.get("schemas"), dict) else spec.get("definitions")
+    if isinstance(schemas, dict) and schemas:
+        s_lines = ["# Schemas"]
+        for sname, sdef in list(schemas.items())[:100]:
+            s_lines.append(f"## {sname}\n```json\n{json.dumps(sdef, indent=2)[:1200]}\n```")
+        endpoint_files.append(("99_schemas.md", "\n\n".join(s_lines) + "\n"))
+    return endpoint_files
 _SKIP_DIRS = frozenset({
     "__pycache__", ".git", ".hg", ".svn", ".venv", "venv", "node_modules",
     "dist", "build", "target", ".pytest_cache", ".mypy_cache", ".ruff_cache", ".tox",
@@ -249,10 +354,76 @@ def _detect_python_packages(root: Path) -> list[str]:
     return found
 
 
+def _format_parquet_preview(path: Path) -> str:
+    """Summarize a binary ``.parquet`` dataset's schema, row count, and sample rows via pyarrow."""
+    try:
+        import pyarrow.parquet as pq
+        pf = pq.ParquetFile(path)
+        schema = pf.schema_arrow
+        num_rows = pf.metadata.num_rows if pf.metadata is not None else 0
+        cols = [f"- `{field.name}`: `{field.type}`" for field in schema]
+        lines = [
+            f"# Parquet Dataset: {path.name}",
+            f"Rows: {num_rows} | Columns ({len(schema)})",
+            "",
+            "## Schema",
+            *cols[:80],
+        ]
+        try:
+            batch = next(pf.iter_batches(batch_size=5), None)
+            if batch is not None:
+                rows = batch.to_pylist()
+                lines.append("\n## Sample Rows")
+                for row in rows[:5]:
+                    lines.append("```json\n" + json.dumps(row, default=str)[:900] + "\n```")
+        except Exception:
+            pass
+        return "\n".join(lines) + "\n"
+    except Exception as exc:
+        return f"# Parquet Dataset: {path.name}\n(Parquet read error: {type(exc).__name__}: {exc})\n"
+
+
+def _format_jsonl_preview(path: Path, raw_text: str) -> str:
+    """Summarize a ``.jsonl`` dataset's record count, key schema, and sample entries."""
+    lines_raw = [ln for ln in raw_text.splitlines() if ln.strip()]
+    key_types: dict[str, set[str]] = {}
+    samples: list[str] = []
+    for ln in lines_raw[:50]:
+        try:
+            obj = json.loads(ln)
+        except Exception:
+            continue
+        if isinstance(obj, dict):
+            for k, v in obj.items():
+                key_types.setdefault(str(k), set()).add(type(v).__name__)
+            if len(samples) < 5:
+                samples.append(json.dumps(obj, default=str)[:900])
+    if not key_types:
+        return raw_text
+    out = [
+        f"# JSONL Dataset: {path.name}",
+        f"Lines: {len(lines_raw)} | Fields ({len(key_types)})",
+        "",
+        "## Schema",
+        *[f"- `{k}`: `{', '.join(sorted(ts))}`" for k, ts in sorted(key_types.items())[:80]],
+        "",
+        "## Sample Records",
+        *[f"```json\n{s}\n```" for s in samples],
+    ]
+    return "\n".join(out) + "\n"
+
+
 def _is_indexable_text_file(path: Path) -> bool:
     if any(part in _SKIP_DIRS for part in path.parts):
         return False
-    if path.suffix.lower() in _BINARY_EXTENSIONS:
+    suf = path.suffix.lower()
+    if suf == ".parquet":
+        try:
+            sz = path.stat().st_size
+            return 0 < sz <= 50 * 1024 * 1024
+        except OSError:
+            return False
+    if suf in _BINARY_EXTENSIONS:
         return False
     try:
         size = path.stat().st_size
@@ -326,19 +497,46 @@ def _chunk_file_lines(source: str, rel_path: str, abs_path: str, text: str) -> l
 
 
 class SourceLibrary:
-    """Thread-safe persistent SQLite FTS5 + remote registry/docs crawler."""
+    """Thread-safe persistent SQLite FTS5 + Hybrid Vector + CodeGraph + Memory + Connectors."""
 
     def __init__(self, cache_root: Path | None = None, store_path: Path | None = None) -> None:
         self._cache_root = cache_root or (Path.home() / ".cache" / "pkg-atlas" / "remote")
         self._lock = threading.RLock()
         db_file = store_path or (self._cache_root.parent / "fts_store.sqlite")
+        self._db_file = db_file
         self._store = FTSChunkStore(db_file)
+        self._graph = CodeGraphStore(db_file)
+        self._memory = AgentMemoryStore(db_file, embedder=self._store.embedder)
+        self._watch_stop = threading.Event()
+        self._watch_threads: dict[str, threading.Thread] = {}
+        self._connectors: dict[str, Callable[[str], tuple[str, SourceKind, Path]]] = {}
+
+    def register_connector(
+        self,
+        prefix: str,
+        handler: Callable[[str], tuple[str, SourceKind, Path]],
+    ) -> None:
+        """Register a custom pluggable source connector for ``<prefix>:<spec>`` (domain-agnostic)."""
+        clean = prefix.strip().lower().rstrip(":")
+        if not clean:
+            raise ValueError("Connector prefix must not be empty.")
+        self._connectors[clean] = handler
+
+    @property
+    def memory(self) -> AgentMemoryStore:
+        return self._memory
+
+    @property
+    def graph(self) -> CodeGraphStore:
+        return self._graph
 
     def _ingest_directory(self, label: str, kind: SourceKind, root: Path) -> IndexedSourceInfo:
         files = [root] if root.is_file() else sorted(p for p in root.rglob("*") if p.is_file())
         existing_fp = self._store.file_fingerprints(label)
         current_meta: dict[str, tuple[str, int, int]] = {}
         changed_chunks: dict[str, list[DocChunk]] = {}
+        changed_nodes: dict[str, list[CodeNode]] = {}
+        changed_edges: dict[str, list[CodeEdge]] = {}
 
         for path in files:
             if not _is_indexable_text_file(path):
@@ -349,8 +547,13 @@ class SourceLibrary:
                 continue
             rel = path.name if root.is_file() else str(path.relative_to(root))
             fp = (int(st.st_mtime_ns), int(st.st_size))
-            current_meta[rel] = (str(path.resolve()), fp[0], fp[1])
+            abs_str = str(path.resolve())
+            current_meta[rel] = (abs_str, fp[0], fp[1])
             if existing_fp.get(rel) == fp:
+                continue
+            if path.suffix.lower() == ".parquet":
+                content = _format_parquet_preview(path)
+                changed_chunks[rel] = _chunk_file_lines(label, rel, abs_str, content)
                 continue
             try:
                 content = path.read_text(encoding="utf-8", errors="replace")
@@ -358,7 +561,21 @@ class SourceLibrary:
                 continue
             if path.suffix.lower() in (".csv", ".tsv"):
                 content = _format_tabular_preview(path, content)
-            changed_chunks[rel] = _chunk_file_lines(label, rel, str(path.resolve()), content)
+                changed_chunks[rel] = _chunk_file_lines(label, rel, abs_str, content)
+            elif path.suffix.lower() == ".jsonl":
+                content = _format_jsonl_preview(path, content)
+                changed_chunks[rel] = _chunk_file_lines(label, rel, abs_str, content)
+            elif kind == "vault" and path.suffix.lower() in (".md", ".mdx"):
+                content = _format_vault_note(path, content)
+                changed_chunks[rel] = _chunk_file_lines(label, rel, abs_str, content)
+            else:
+                nodes, edges, ast_chunks = analyze_file_ast(
+                    source=label, rel_path=rel, abs_path=abs_str, text=content,
+                )
+                if nodes or edges:
+                    changed_nodes[rel] = nodes
+                    changed_edges[rel] = edges
+                changed_chunks[rel] = ast_chunks if ast_chunks else _chunk_file_lines(label, rel, abs_str, content)
 
         removed = set(existing_fp) - set(current_meta)
         if not changed_chunks and not removed:
@@ -367,7 +584,7 @@ class SourceLibrary:
                 return info
 
         py_pkgs = _detect_python_packages(root) if root.is_dir() else []
-        return self._store.upsert_incremental(
+        info = self._store.upsert_incremental(
             source=label,
             kind=kind,
             root_path=str(root.resolve()),
@@ -376,17 +593,56 @@ class SourceLibrary:
             changed_chunks=changed_chunks,
             removed_paths=removed,
         )
+        if changed_nodes or changed_edges or removed:
+            self._graph.upsert_files(
+                source=label,
+                changed_nodes=changed_nodes,
+                changed_edges=changed_edges,
+                removed_paths=removed,
+            )
+        return info
 
     def register_local_tree(self, label: str, root: Path) -> IndexedSourceInfo:
         return self._ingest_directory(label, "local", root)
 
     def sync_local_sources(self) -> None:
-        """Incrementally sync any locally indexed directory whose files changed on disk."""
+        """Incrementally sync any locally indexed directory or vault whose files changed on disk."""
         for info in self._store.list_sources():
-            if info.kind == "local":
+            if info.kind in ("local", "vault"):
                 p = Path(info.root_path)
                 if p.exists():
-                    self._ingest_directory(info.source, "local", p)
+                    self._ingest_directory(info.source, info.kind, p)
+
+    def start_watching(self, root: Path, *, label: str = "", kind: SourceKind = "local") -> str:
+        """Start a live background ``watchfiles`` thread that re-indexes changed files on save."""
+        resolved = root.expanduser().resolve()
+        src_label = label or resolved.name
+        self._ingest_directory(src_label, kind, resolved)
+        key = str(resolved)
+        with self._lock:
+            if key in self._watch_threads and self._watch_threads[key].is_alive():
+                return src_label
+
+            def _watch_loop() -> None:
+                try:
+                    from watchfiles import watch
+                except Exception:
+                    return
+                for _changes in watch(resolved, stop_event=self._watch_stop, debounce=400):
+                    if self._watch_stop.is_set():
+                        break
+                    try:
+                        self._ingest_directory(src_label, kind, resolved)
+                    except Exception:
+                        pass
+
+            th = threading.Thread(target=_watch_loop, daemon=True, name=f"atlas-watch-{src_label[:20]}")
+            self._watch_threads[key] = th
+            th.start()
+        return src_label
+
+    def stop_watching(self) -> None:
+        self._watch_stop.set()
 
     def _fetch_pypi(self, pkg_spec: str) -> tuple[str, SourceKind, Path]:
         name = pkg_spec.split("==", 1)[0].split(">=", 1)[0].split("<", 1)[0].strip()
@@ -469,12 +725,242 @@ class SourceLibrary:
             with httpx2.Client(
                 timeout=45.0,
                 follow_redirects=True,
-                headers={"Accept": "application/vnd.github+json", "User-Agent": _USER_AGENT},
+                headers=_github_headers(),
             ) as client:
                 resp = client.get(zip_url)
                 resp.raise_for_status()
                 _safe_extract_zip(resp.content, dest, strip_top_dir=True)
         return label, "github", dest
+
+    def _fetch_go(self, mod_spec: str) -> tuple[str, SourceKind, Path]:
+        """Zero-exec Go module source archive fetcher via ``proxy.golang.org``."""
+        raw = mod_spec.strip()
+        mod_path, _, version = raw.partition("@")
+        escaped = re.sub(r"([A-Z])", lambda m: "!" + m.group(1).lower(), mod_path)
+        with httpx2.Client(timeout=30.0, follow_redirects=True, headers={"User-Agent": _USER_AGENT}) as client:
+            if not version:
+                vr = client.get(f"https://proxy.golang.org/{escaped}/@latest")
+                vr.raise_for_status()
+                version = str(vr.json().get("Version") or "")
+            if not version:
+                raise ValueError(f"Could not resolve Go module version for {mod_path!r}.")
+            safe = re.sub(r"[^a-zA-Z0-9._-]+", "_", f"{mod_path}-{version}")[:90]
+            dest = self._cache_root / "go" / safe
+            if not (dest.is_dir() and any(dest.iterdir())):
+                zr = client.get(f"https://proxy.golang.org/{escaped}/@v/{version}.zip")
+                zr.raise_for_status()
+                _safe_extract_zip(zr.content, dest, strip_top_dir=True)
+        return f"go:{mod_path}", "go", dest
+
+    def _fetch_huggingface(self, spec: str) -> tuple[str, SourceKind, Path]:
+        """Index a HuggingFace dataset or model card + schema + sample rows (optional ``HF_TOKEN``)."""
+        repo_id = spec.strip().strip("/")
+        safe = repo_id.replace("/", "__")
+        dest = self._cache_root / "huggingface" / safe
+        headers = {"User-Agent": _USER_AGENT}
+        if token := os.environ.get("HF_TOKEN", "").strip():
+            headers["Authorization"] = f"Bearer {token}"
+
+        if dest.is_dir() and any(dest.glob("*.md")):
+            return f"hf:{repo_id}", "huggingface", dest
+
+        dest.mkdir(parents=True, exist_ok=True)
+        wrote = 0
+        with httpx2.Client(timeout=25.0, follow_redirects=True, headers=headers) as client:
+            # Try dataset metadata + splits + sample rows first
+            encoded = quote(repo_id, safe="/")
+            for kind_prefix in ("datasets", "models"):
+                try:
+                    mr = client.get(f"https://huggingface.co/api/{kind_prefix}/{encoded}")
+                    if mr.status_code == 200:
+                        meta = mr.json()
+                        lines = [
+                            f"# HuggingFace ({kind_prefix[:-1]}): {repo_id}",
+                            f"Tags: {', '.join(str(t) for t in (meta.get('tags') or [])[:20])}",
+                            f"Downloads: {meta.get('downloads', 'n/a')} | Likes: {meta.get('likes', 'n/a')}",
+                        ]
+                        card = meta.get("cardData") or {}
+                        if card:
+                            lines.append("```yaml\n" + yaml.safe_dump(card, sort_keys=False)[:2500] + "\n```")
+                        (dest / "00_metadata.md").write_text("\n\n".join(lines) + "\n", encoding="utf-8")
+                        wrote += 1
+                        # Pull raw README.md
+                        rm_url = (
+                            f"https://huggingface.co/datasets/{repo_id}/raw/main/README.md"
+                            if kind_prefix == "datasets"
+                            else f"https://huggingface.co/{repo_id}/raw/main/README.md"
+                        )
+                        rm = client.get(rm_url)
+                        if rm.status_code == 200 and rm.text.strip():
+                            (dest / "01_README.md").write_text(rm.text[:40_000], encoding="utf-8")
+                            wrote += 1
+                        break
+                except Exception:
+                    pass
+
+            # Pull dataset splits, features schema, and sample rows from datasets-server
+            try:
+                sp = client.get("https://datasets-server.huggingface.co/splits", params={"dataset": repo_id})
+                if sp.status_code == 200:
+                    splits = sp.json().get("splits") or []
+                    if splits:
+                        s_lines = [f"# Dataset Splits: {repo_id}"]
+                        for s in splits[:20]:
+                            s_lines.append(f"- config=`{s.get('config')}` split=`{s.get('split')}`")
+                        first = splits[0]
+                        rr = client.get(
+                            "https://datasets-server.huggingface.co/rows",
+                            params={
+                                "dataset": repo_id,
+                                "config": first.get("config", "default"),
+                                "split": first.get("split", "train"),
+                                "offset": 0,
+                                "length": 5,
+                            },
+                        )
+                        if rr.status_code == 200:
+                            rdata = rr.json()
+                            feats = rdata.get("features") or []
+                            s_lines.append("\n## Schema Features")
+                            for f in feats:
+                                s_lines.append(f"- `{f.get('name')}`: `{json.dumps(f.get('type'))}`")
+                            rows = rdata.get("rows") or []
+                            if rows:
+                                s_lines.append("\n## Sample Rows")
+                                for row_wrap in rows[:5]:
+                                    s_lines.append("```json\n" + json.dumps(row_wrap.get("row"), indent=2)[:1200] + "\n```")
+                        (dest / "02_schema_and_samples.md").write_text("\n".join(s_lines) + "\n", encoding="utf-8")
+                        wrote += 1
+            except Exception:
+                pass
+
+        if wrote == 0:
+            raise ValueError(f"Could not fetch HuggingFace dataset or model metadata for {repo_id!r}.")
+        return f"hf:{repo_id}", "huggingface", dest
+
+    def _fetch_openapi(self, spec: str) -> tuple[str, SourceKind, Path]:
+        """Parse a local or remote OpenAPI 3.x / Swagger 2.0 JSON or YAML spec into endpoint docs."""
+        raw = spec.strip()
+        local_p = Path(raw).expanduser()
+        if local_p.is_file():
+            text = local_p.read_text(encoding="utf-8", errors="replace")
+            origin = str(local_p.resolve())
+            slug = re.sub(r"[^a-zA-Z0-9._-]+", "_", local_p.stem)
+        else:
+            with httpx2.Client(timeout=25.0, follow_redirects=True, headers={"User-Agent": _USER_AGENT}) as client:
+                resp = client.get(raw)
+                resp.raise_for_status()
+                text = resp.text
+            origin = raw
+            slug = hashlib.sha256(raw.encode()).hexdigest()[:12]
+
+        parsed: object
+        try:
+            parsed = json.loads(text)
+        except Exception:
+            parsed = yaml.safe_load(text)
+        if not isinstance(parsed, dict) or ("paths" not in parsed and "openapi" not in parsed and "swagger" not in parsed):
+            raise ValueError(f"Input {raw!r} does not appear to be a valid OpenAPI/Swagger specification.")
+
+        dest = self._cache_root / "openapi" / slug
+        dest.mkdir(parents=True, exist_ok=True)
+        for fname, body in _render_openapi_markdown(parsed, origin):
+            (dest / fname).write_text(body, encoding="utf-8")
+        info = parsed.get("info") if isinstance(parsed.get("info"), dict) else {}
+        title = re.sub(r"[^a-zA-Z0-9._-]+", "-", str(info.get("title") or slug).lower()).strip("-")
+        return f"openapi:{title or slug}", "openapi", dest
+
+    def _fetch_vault(self, spec: str) -> tuple[str, SourceKind, Path]:
+        """Index a local Obsidian or Markdown knowledge vault with tag & wikilink metadata."""
+        root = Path(spec.strip()).expanduser().resolve()
+        if not root.exists():
+            raise FileNotFoundError(f"Knowledge vault path not found: {root}")
+        return f"vault:{root.name}", "vault", root
+
+    def _fetch_doi(self, doi_spec: str) -> tuple[str, SourceKind, Path]:
+        """Index any scientific paper by DOI across all disciplines via Crossref + Semantic Scholar."""
+        doi = re.sub(r"^https?://(?:dx\.)?doi\.org/", "", doi_spec.strip(), flags=re.I)
+        slug = re.sub(r"[^a-zA-Z0-9._-]+", "_", doi)[:90]
+        dest = self._cache_root / "doi" / slug
+        out_md = dest / "paper.md"
+        if out_md.is_file():
+            return f"doi:{doi}", "doi", dest
+
+        dest.mkdir(parents=True, exist_ok=True)
+        title = doi
+        authors: list[str] = []
+        venue = ""
+        year = ""
+        abstract = ""
+        citations_cnt = ""
+        oa_pdf_url = ""
+
+        with httpx2.Client(timeout=25.0, follow_redirects=True, headers={"User-Agent": _USER_AGENT}) as client:
+            # 1. Semantic Scholar open Graph API (abstract + citations + openAccessPdf)
+            try:
+                s2 = client.get(
+                    f"https://api.semanticscholar.org/graph/v1/paper/DOI:{quote(doi, safe='/')}",
+                    params={"fields": "title,authors,year,venue,abstract,citationCount,openAccessPdf,url"},
+                )
+                if s2.status_code == 200:
+                    data = s2.json()
+                    title = str(data.get("title") or title)
+                    authors = [str(a.get("name") or "") for a in (data.get("authors") or []) if a.get("name")]
+                    venue = str(data.get("venue") or "")
+                    year = str(data.get("year") or "")
+                    abstract = str(data.get("abstract") or "")
+                    if data.get("citationCount") is not None:
+                        citations_cnt = str(data["citationCount"])
+                    oa = data.get("openAccessPdf") or {}
+                    if isinstance(oa, dict) and oa.get("url"):
+                        oa_pdf_url = str(oa["url"])
+            except Exception:
+                pass
+
+            # 2. Crossref fallback for bibliographic metadata & JATS abstract
+            if not abstract or title == doi:
+                try:
+                    cr = client.get(f"https://api.crossref.org/works/{quote(doi, safe='/')}")
+                    if cr.status_code == 200:
+                        msg = (cr.json().get("message") or {})
+                        if title == doi and msg.get("title"):
+                            title = str(msg["title"][0])
+                        if not authors:
+                            for a in msg.get("author") or []:
+                                nm = f"{a.get('given', '')} {a.get('family', '')}".strip()
+                                if nm:
+                                    authors.append(nm)
+                        if not venue and msg.get("container-title"):
+                            venue = str(msg["container-title"][0])
+                        if not abstract and msg.get("abstract"):
+                            abstract = re.sub(r"<[^>]+>", " ", str(msg["abstract"])).strip()
+                except Exception:
+                    pass
+
+            # 3. Optional open-access PDF full-text extraction
+            full_pdf_md = ""
+            if oa_pdf_url:
+                try:
+                    pr = client.get(oa_pdf_url)
+                    if pr.status_code == 200 and pr.content[:4] == b"%PDF":
+                        full_pdf_md = extract_pdf_to_markdown(pr.content, title=title)
+                except Exception:
+                    pass
+
+        if title == doi and not abstract and not authors:
+            raise ValueError(f"Could not resolve DOI metadata for {doi!r}.")
+
+        parts = [f"# {title}", f"DOI: {doi}"]
+        if authors:
+            parts.append("Authors: " + ", ".join(authors[:20]))
+        if venue or year or citations_cnt:
+            parts.append(f"Venue: {venue or 'n/a'} | Year: {year or 'n/a'} | Citations: {citations_cnt or 'n/a'}")
+        if abstract:
+            parts.extend(["", "## Abstract", abstract])
+        if full_pdf_md:
+            parts.extend(["", "## Full Text (Open Access PDF)", full_pdf_md])
+        out_md.write_text("\n".join(parts) + "\n", encoding="utf-8")
+        return f"doi:{doi}", "doi", dest
 
     def _fetch_pdf_or_arxiv(self, spec: str) -> tuple[str, SourceKind, Path]:
         arxiv_m = _ARXIV_ID_RE.search(spec)
@@ -579,11 +1065,25 @@ class SourceLibrary:
         from wesearch.web import fetch_web
 
         def _pull(u: str) -> tuple[str, str]:
+            body = ""
             try:
                 res = fetch_web(u)
-                return u, res.text.strip()
+                body = res.text.strip()
             except Exception:
-                return u, ""
+                body = ""
+            # Fallback to Jina Reader (r.jina.ai) for JS-rendered docs sites (Next.js/Mintlify)
+            if len(body) < 120:
+                try:
+                    j_headers = {"User-Agent": _USER_AGENT, "Accept": "text/markdown"}
+                    if jkey := os.environ.get("JINA_API_KEY", "").strip():
+                        j_headers["Authorization"] = f"Bearer {jkey}"
+                    with httpx2.Client(timeout=20.0, follow_redirects=True, headers=j_headers) as jc:
+                        jr = jc.get(f"https://r.jina.ai/{u}")
+                        if jr.status_code == 200 and len(jr.text.strip()) > len(body):
+                            body = jr.text.strip()
+                except Exception:
+                    pass
+            return u, body
 
         if len(targets) == 1:
             results = [_pull(targets[0])]
@@ -616,14 +1116,33 @@ class SourceLibrary:
             return self._ingest_directory(label or local_cand.name, "local", local_cand)
 
         low = raw.lower()
+        if ":" in raw and not low.startswith(("http://", "https://")):
+            prefix_cand, rest_cand = raw.split(":", 1)
+            custom_handler = self._connectors.get(prefix_cand.strip().lower())
+            if custom_handler is not None:
+                lbl, kind, root = custom_handler(rest_cand.strip())
+                return self._ingest_directory(label or lbl, kind, root)
         if low.startswith("pypi:"):
             lbl, kind, root = self._fetch_pypi(raw[5:].strip())
         elif low.startswith("npm:"):
             lbl, kind, root = self._fetch_npm(raw[4:].strip())
         elif low.startswith("crates:"):
             lbl, kind, root = self._fetch_crates(raw[7:].strip())
+        elif low.startswith("go:"):
+            lbl, kind, root = self._fetch_go(raw[3:].strip())
+        elif low.startswith("hf:") or low.startswith("huggingface:"):
+            repo = raw.split(":", 1)[1].strip()
+            lbl, kind, root = self._fetch_huggingface(repo)
+        elif low.startswith("openapi:") or low.startswith("swagger:"):
+            spec_target = raw.split(":", 1)[1].strip()
+            lbl, kind, root = self._fetch_openapi(spec_target)
+        elif low.startswith("vault:") or low.startswith("obsidian:"):
+            vpath = raw.split(":", 1)[1].strip()
+            lbl, kind, root = self._fetch_vault(vpath)
         elif low.startswith("github:") or _GITHUB_URL_RE.match(raw):
             lbl, kind, root = self._fetch_github(raw)
+        elif low.startswith("doi:"):
+            lbl, kind, root = self._fetch_doi(raw[4:].strip())
         elif low.startswith("arxiv:") or _ARXIV_ID_RE.search(raw) or (low.startswith(("http://", "https://")) and low.split("?")[0].endswith(".pdf")):
             lbl, kind, root = self._fetch_pdf_or_arxiv(raw)
         elif low.startswith(("http://", "https://")):
@@ -631,7 +1150,7 @@ class SourceLibrary:
         else:
             raise FileNotFoundError(
                 f"Source {raw!r} not found locally; prefix remote targets with "
-                f"`pypi:`, `npm:`, `crates:`, `github:`, `arxiv:`, or `https://`."
+                f"`pypi:`, `npm:`, `crates:`, `go:`, `github:`, `hf:`, `openapi:`, `vault:`, `arxiv:`, `doi:`, `https://`, or a registered custom connector."
             )
         return self._ingest_directory(label or lbl, kind, root)
 
@@ -667,17 +1186,148 @@ class SourceLibrary:
         *,
         query: str,
         source: str = "",
-        mode: str = "bm25",
+        mode: str = "hybrid",
         limit: int = 10,
+        scope: Sequence[str] | None = None,
     ) -> DocsSearchResult:
         self.sync_local_sources()
-        total, hits = self._store.search(query=query, source=source, mode=mode, limit=limit)
+        norm_mode = mode if mode in ("bm25", "hybrid", "semantic", "grep") else "hybrid"
+        total, hits = self._store.search(
+            query=query, source=source, mode=norm_mode, limit=limit, scope=scope,
+        )
         return DocsSearchResult(
             query=query,
-            mode="grep" if mode == "grep" else "bm25",
+            mode=norm_mode,  # type: ignore[arg-type]
             source_filter=source,
+            embedding_provider=self._store.embedder.name if norm_mode in ("hybrid", "semantic") else "",
+            reranker=self._store.reranker_name if norm_mode in ("hybrid", "semantic") else "",
             total_matches=total,
             hits=hits,
+        )
+
+    def grep_lines(
+        self,
+        *,
+        pattern: str,
+        source: str = "",
+        path_glob: str = "",
+        context_lines: int = 2,
+        case_sensitive: bool = False,
+        scope: Sequence[str] | None = None,
+        limit: int = 40,
+    ) -> GrepResult:
+        self.sync_local_sources()
+        return self._store.grep_lines(
+            pattern=pattern,
+            source=source,
+            path_glob=path_glob,
+            context_lines=context_lines,
+            case_sensitive=case_sensitive,
+            scope=scope,
+            limit=limit,
+        )
+
+    def find_callers(
+        self,
+        symbol: str,
+        *,
+        source: str = "",
+        scope: Sequence[str] | None = None,
+        limit: int = 40,
+    ) -> CallersResult:
+        self.sync_local_sources()
+        return self._graph.find_callers(symbol, source=source, scope=scope, limit=limit)
+
+    def compute_impact(
+        self,
+        target: str,
+        *,
+        max_depth: int = 2,
+        source: str = "",
+        scope: Sequence[str] | None = None,
+        limit: int = 80,
+    ) -> ImpactResult:
+        self.sync_local_sources()
+        return self._graph.compute_impact(
+            target, max_depth=max_depth, source=source, scope=scope, limit=limit,
+        )
+
+    def git_context(
+        self,
+        *,
+        target: str = "",
+        repo_path: str = "",
+        limit: int = 12,
+        include_diff: bool = True,
+        blame_lines: str = "",
+    ) -> GitContextResult:
+        """Inspect recent git commits, diffs, and optional line-range blame for a repo or file."""
+        base = Path(repo_path).expanduser().resolve() if repo_path.strip() else Path.cwd().resolve()
+        if not base.exists():
+            return GitContextResult(target=target, note=f"Path not found: {base}")
+
+        def _git(*git_args: str) -> tuple[int, str]:
+            try:
+                p = subprocess.run(
+                    ["git", "-C", str(base), *git_args],
+                    text=True,
+                    capture_output=True,
+                    timeout=10.0,
+                )
+                return p.returncode, p.stdout.strip()
+            except Exception as exc:
+                return 1, f"{type(exc).__name__}: {exc}"
+
+        rc, root_out = _git("rev-parse", "--show-toplevel")
+        if rc != 0 or not root_out:
+            return GitContextResult(target=target, note=f"Not a git repository: {base}")
+
+        _, branch = _git("rev-parse", "--abbrev-ref", "HEAD")
+        log_args = [
+            "log",
+            f"-n{max(1, min(limit, 40))}",
+            "--pretty=format:%h%x1f%an%x1f%ad%x1f%s",
+            "--date=short",
+            "--name-only",
+        ]
+        if target.strip():
+            log_args.extend(["--", target.strip()])
+        _, log_out = _git(*log_args)
+
+        commits: list[GitCommitEntry] = []
+        current: GitCommitEntry | None = None
+        for line in log_out.splitlines():
+            if "\x1f" in line:
+                if current is not None:
+                    commits.append(current)
+                parts = line.split("\x1f", 3)
+                if len(parts) == 4:
+                    current = GitCommitEntry(sha=parts[0], author=parts[1], date=parts[2], subject=parts[3])
+            elif line.strip() and current is not None and len(current.files_changed) < 15:
+                current.files_changed.append(line.strip())
+        if current is not None:
+            commits.append(current)
+
+        diff_excerpt = ""
+        if include_diff:
+            d_args = ["diff", "HEAD~1..HEAD", "--stat"] if commits else ["status", "-s"]
+            if target.strip():
+                d_args = ["log", "-n1", "-p", "--", target.strip()]
+            _, d_out = _git(*d_args)
+            diff_excerpt = d_out[:2500]
+
+        blame_excerpt = ""
+        if blame_lines.strip() and target.strip():
+            _, b_out = _git("blame", "-L", blame_lines.strip(), "--date=short", "--", target.strip())
+            blame_excerpt = b_out[:2500]
+
+        return GitContextResult(
+            repo_root=root_out,
+            target=target.strip(),
+            branch=branch,
+            commits=commits,
+            blame_excerpt=blame_excerpt,
+            diff_excerpt=diff_excerpt,
         )
 
     def search_registry(
@@ -756,7 +1406,7 @@ class SourceLibrary:
                     gr = client.get(
                         "https://api.github.com/search/repositories",
                         params={"q": gh_query, "per_page": min(limit, 10)},
-                        headers={"Accept": "application/vnd.github+json", "User-Agent": _USER_AGENT},
+                        headers=_github_headers(),
                     )
                     if gr.status_code == 200:
                         for item in gr.json().get("items") or []:
@@ -778,7 +1428,7 @@ class SourceLibrary:
                     gr = client.get(
                         "https://api.github.com/search/repositories",
                         params={"q": f"{query} language:go", "per_page": min(limit, 15)},
-                        headers={"Accept": "application/vnd.github+json", "User-Agent": _USER_AGENT},
+                        headers=_github_headers(),
                     )
                     gr.raise_for_status()
                     for item in gr.json().get("items") or []:
