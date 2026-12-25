@@ -4,7 +4,7 @@ Three distinct LLM training inventions discovered autonomously by Infera and ver
 
 ---
 
-### 1. Fluon (`AlignTrust_Int8_Rel` / `AlignTrust_Int8_Clean`) — 4×–8× Smaller Optimizer That Beats Full-Precision Muon
+### 1. Fluon — 4×–8× Smaller Optimizer That Beats Full-Precision Muon
 *Folder:* [`01_fluon_optimizer/`](01_fluon_optimizer/README.md)
 
 - **The Problem:** Training modern LLMs eats massive GPU memory just for optimizer state. Standard **AdamW** uses **200%** extra parameter memory, and even newer spectral optimizers like **Muon** still take **80%–98%** extra memory because they have to keep a separate full AdamW optimizer running on embeddings and 1D layers.
@@ -13,7 +13,7 @@ Three distinct LLM training inventions discovered autonomously by Infera and ver
 
 ---
 
-### 2. `EMA-Aligned-Clip` (`Arm8_EMA_Aligned_Clip`) — Stopping Training Spikes Without Crushing Rare Knowledge
+### 2. `EMA-Aligned-Clip` — Stopping Training Spikes Without Crushing Rare Knowledge
 *Folder:* [`02_ema_aligned_clip/`](02_ema_aligned_clip/README.md)
 
 - **The Problem:** Standard gradient clipping shrinks the *entire* update vector equally whenever a training spike occurs. While that stabilizes training, it accidentally **squashes fresh gradient updates for rare facts and long-tail tokens** — causing standard clipping to hurt rare-token learning worse than no clipping at all (`20.25` vs `19.95` rare-token loss).
