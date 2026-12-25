@@ -503,6 +503,7 @@ class FTSChunkStore:
             # 2. Dense vector candidates via exact BLAS (<4096) or automatic IVF ANN (>=4096)
             vec_ids: list[int] = []
             vec_sims: dict[int, float] = {}
+            q_vec: np.ndarray | None = None
             try:
                 q_vec = self._embedder.embed_query(query)
                 vindex = self._load_vector_index(
@@ -515,13 +516,37 @@ class FTSChunkStore:
             except Exception:
                 vec_ids = []
 
+            # 2b. Triple-Fusion Channel 3 (mode="hybrid"): HippoRAG 2 Recognition Memory + Dual-Node CSR PPR
+            hippo_ids: list[int] = []
+            hippo_rr: dict[int, float] = {}
+            if mode == "hybrid":
+                try:
+                    _, h_ranked = self._hippo.search_ppr_ranked(
+                        query=query,
+                        source=source,
+                        scope=scope,
+                        limit=max(limit * 3, 25),
+                        q_vec=q_vec,
+                    )
+                    for rank_i, (cid, _sc, r) in enumerate(h_ranked, start=1):
+                        row_cache.setdefault(cid, r)
+                        hippo_ids.append(cid)
+                        # Reciprocal-rank normalized associative score in (0, 1] preserves 2-hop bridge ranks
+                        hippo_rr[cid] = 1.0 / float(rank_i)
+                except Exception:
+                    hippo_ids = []
+
             if mode == "semantic":
                 pool_ids = vec_ids[: max(limit * 3, 25)]
                 base_map = {cid: vec_sims.get(cid, 0.0) for cid in pool_ids}
             else:
-                # Favor real neural embeddings over OR-joined BM25; keep BM25 slightly higher only for hash fallback
-                rrf_w = [1.25, 1.0] if isinstance(self._embedder, LocalSemanticHashEmbedder) else [0.85, 1.35]
-                fused = rrf_fuse([bm25_ids, vec_ids], weights=rrf_w, k=60)
+                # 3-Way RRF fusing BM25 (exact lexical) + Dense Neural (1-hop semantic) + HippoRAG 2 (multi-hop PPR)
+                if hippo_ids:
+                    rrf_w = [1.0, 0.9, 1.35] if isinstance(self._embedder, LocalSemanticHashEmbedder) else [0.80, 1.15, 1.35]
+                    fused = rrf_fuse([bm25_ids, vec_ids, hippo_ids], weights=rrf_w, k=60)
+                else:
+                    rrf_w = [1.25, 1.0] if isinstance(self._embedder, LocalSemanticHashEmbedder) else [0.85, 1.35]
+                    fused = rrf_fuse([bm25_ids, vec_ids], weights=rrf_w, k=60)
                 pool_ids = sorted(fused, key=lambda cid: -fused[cid])[: max(limit * 3, 25)]
                 base_map = {cid: fused[cid] * 60.0 for cid in pool_ids}
 
@@ -531,7 +556,7 @@ class FTSChunkStore:
             self._hydrate_rows(pool_ids, row_cache)
             pool_ids = [cid for cid in pool_ids if cid in row_cache]
 
-            # 3. Cross-encoder rerank (cloud SOTA or local PyTorch cross-encoder, lexical fallback)
+            # 3. Cross-encoder rerank fused with HippoRAG-2 associative rank (preserves both 1-hop precision & 2-hop bridges!)
             final_scores: dict[int, float] = {}
             if not isinstance(self._reranker, LexicalProximityReranker) and len(pool_ids) > 1:
                 try:
@@ -547,13 +572,21 @@ class FTSChunkStore:
                         base_vals = [base_map[cid] for cid in pool_ids]
                         b_lo, b_hi = min(base_vals), max(base_vals)
                         b_span = (b_hi - b_lo) if (b_hi - b_lo) > 1e-9 else 1.0
+                        has_hippo = bool(hippo_rr)
                         for idx_in_pool, rel_score in reranked:
                             if 0 <= idx_in_pool < len(pool_ids):
                                 cid = pool_ids[idx_in_pool]
                                 ce_norm = (rel_score - ce_lo) / ce_span
                                 b_norm = (base_map[cid] - b_lo) / b_span
-                                # Cross-encoder dominates (0.85) with normalized RRF prior (0.15)
-                                final_scores[cid] = round((0.85 * ce_norm + 0.15 * b_norm) * 10.0, 4)
+                                if has_hippo:
+                                    h_norm = hippo_rr.get(cid, 0.0)
+                                    # Max-evidence triple fusion: strong 1-hop Cross-Encoder OR strong multi-hop HippoRAG-2
+                                    # bridge both survive without a 1-hop cross-encoder demoting zero-overlap 2-hop bridges
+                                    primary = max(ce_norm, 0.90 * h_norm)
+                                    agreement = 0.5 * (ce_norm + h_norm)
+                                    final_scores[cid] = round((0.70 * primary + 0.15 * agreement + 0.15 * b_norm) * 10.0, 4)
+                                else:
+                                    final_scores[cid] = round((0.85 * ce_norm + 0.15 * b_norm) * 10.0, 4)
                 except Exception:
                     final_scores = {}
 
@@ -582,7 +615,7 @@ class FTSChunkStore:
                 )
                 for cid in ranked[:limit]
             ]
-            total_cands = len(set(bm25_ids) | set(vec_ids))
+            total_cands = len(set(bm25_ids) | set(vec_ids) | set(hippo_ids))
             return total_cands, out_hits
 
     def grep_lines(

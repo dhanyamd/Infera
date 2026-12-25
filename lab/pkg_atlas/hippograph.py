@@ -602,7 +602,7 @@ class HippoGraphStore:
 
         return [(pids, sim) for pids, _, sim in candidates]
 
-    def search_ppr(
+    def search_ppr_ranked(
         self,
         *,
         query: str,
@@ -610,8 +610,9 @@ class HippoGraphStore:
         scope: Sequence[str] | None = None,
         limit: int = 10,
         link_top_k: int = 15,
-    ) -> tuple[int, list[DocHit]]:
-        """Run HippoRAG 2 Recognition Memory + Dual-Node Undirected Personalized PageRank."""
+        q_vec: np.ndarray | None = None,
+    ) -> tuple[int, list[tuple[int, float, sqlite3.Row]]]:
+        """Run HippoRAG 2 Recognition Memory + Dual-Node PPR returning ``(n_passages, [(cid, score, row), ...])``."""
         clauses: list[str] = ["1=1"]
         params: list[object] = []
         if source:
@@ -623,7 +624,8 @@ class HippoGraphStore:
             params.extend(f"%{s.lower()}%" for s in scope)
         where_sql = " AND ".join(clauses)
 
-        q_vec = self._embedder.embed_query(query)
+        if q_vec is None:
+            q_vec = self._embedder.embed_query(query)
         emb_name = self._embedder.name
         dim = self._embedder.dim
 
@@ -839,14 +841,35 @@ class HippoGraphStore:
 
         doc_scores = p[:n_passages]
         order = np.argsort(doc_scores)[::-1]
-        hits: list[DocHit] = []
+        ranked: list[tuple[int, float, sqlite3.Row]] = []
         for idx in order[:limit]:
             sc = float(doc_scores[int(idx)])
             if sc <= 1e-9:
                 continue
-            r = chunk_by_id[chunk_ids[int(idx)]]
-            hits.append(DocHit(
-                score=round(sc * 100.0, 4),
+            cid = chunk_ids[int(idx)]
+            ranked.append((cid, round(sc * 100.0, 4), chunk_by_id[cid]))
+        return n_passages, ranked
+
+    def search_ppr(
+        self,
+        *,
+        query: str,
+        source: str = "",
+        scope: Sequence[str] | None = None,
+        limit: int = 10,
+        link_top_k: int = 15,
+    ) -> tuple[int, list[DocHit]]:
+        """Run HippoRAG 2 Recognition Memory + Dual-Node Undirected Personalized PageRank."""
+        n_passages, ranked = self.search_ppr_ranked(
+            query=query,
+            source=source,
+            scope=scope,
+            limit=limit,
+            link_top_k=link_top_k,
+        )
+        hits = [
+            DocHit(
+                score=sc,
                 source=r["source"],
                 rel_path=r["rel_path"],
                 abs_path=r["abs_path"],
@@ -854,5 +877,7 @@ class HippoGraphStore:
                 start_line=r["start_line"],
                 end_line=r["end_line"],
                 snippet=r["text"][:750],
-            ))
+            )
+            for _, sc, r in ranked
+        ]
         return n_passages, hits
