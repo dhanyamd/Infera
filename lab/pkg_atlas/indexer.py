@@ -1202,10 +1202,11 @@ class PackageAtlas:
         project: str = "",
         include_web: bool = False,
         synthesize: bool = False,
+        max_hops: int = 3,
         limit: int = 12,
         scope: Sequence[str] | None = None,
     ) -> OracleResult:
-        """Multi-hop deep research across AST, Hybrid Docs, CodeGraph, Memory, and optional Web."""
+        """Adaptive N-hop deep research across AST, Triple-Fusion Docs, HippoRAG-2, CodeGraph, Memory, and Web."""
         self._ensure_default_doc_sources()
         eff_scope = tuple(scope) if scope is not None else (self._scope or None)
         src_list = [s.strip() for s in sources.split(",") if s.strip()] if sources.strip() else []
@@ -1217,6 +1218,7 @@ class PackageAtlas:
             scope=eff_scope,
             include_web=include_web,
             synthesize=synthesize,
+            max_hops=max_hops,
             limit=limit,
         )
 

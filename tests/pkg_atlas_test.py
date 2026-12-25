@@ -858,7 +858,7 @@ def test_frontier_upgrades_ivf_vector_index_pure_ast_imports_recognition_memory_
     preds = [r["predicate"] for r in hs._conn.execute("SELECT predicate FROM hg_chunk_edges").fetchall()]
     assert "elevates" in preds
 
-    # 4. Iterative Agentic Oracle Round 2 derives follow-up bridge query and surfaces 2nd-hop doc
+    # 4. Iterative Agentic Oracle N-hop chain (3 hops: Falcon -> CryoScheduler -> LeaseGuard -> quorum_window_ms)
     from lab.pkg_atlas.indexer import PackageAtlas
 
     bridge_dir = tmp_path / "iter_oracle"
@@ -868,10 +868,14 @@ def test_frontier_upgrades_ivf_vector_index_pure_ast_imports_recognition_memory_
         encoding="utf-8",
     )
     (bridge_dir / "hop2.md").write_text(
-        "# Mitigating CryoScheduler Deadlocks\nSet `lease_timeout_ms=250` to prevent `CryoScheduler` queue starvation.\n",
+        "# CryoScheduler Architecture\n`CryoScheduler` delegates all lock renewal checks to `LeaseGuard`.\n",
         encoding="utf-8",
     )
-    for i in range(4):
+    (bridge_dir / "hop3.md").write_text(
+        "# LeaseGuard Configuration\nSet `quorum_window_ms=400` in `LeaseGuard` to eliminate deadlocks permanently.\n",
+        encoding="utf-8",
+    )
+    for i in range(6):
         (bridge_dir / f"noise_{i}.md").write_text(
             f"# Weather Log {i}\nWind speed and coastal temperature observations.\n",
             encoding="utf-8",
@@ -882,12 +886,18 @@ def test_frontier_upgrades_ivf_vector_index_pure_ast_imports_recognition_memory_
         store_path=tmp_path / "ostore.sqlite",
     )
     atlas.index_sources(str(bridge_dir), label="iter_oracle")
-    ores = atlas.oracle("How to prevent Falcon Protocol outages?", scope=("iter_oracle",), limit=8)
-    # Round 2 follow-up query added automatically beyond original question
-    assert len(ores.sub_queries) >= 2
+    # HippoRAG 2 PPR traverses arbitrary N hops in one sparse matrix solve
+    hippo_3hop = atlas.search_docs("Falcon Protocol outages", source="iter_oracle", mode="hippo", limit=4)
+    hippo_files = {h.rel_path for h in hippo_3hop.hits}
+    assert {"hop1.md", "hop2.md", "hop3.md"} <= hippo_files
+
+    # Adaptive N-hop Iterative Oracle walks hop1 -> hop2 -> hop3 cleanly
+    ores = atlas.oracle("How to prevent Falcon Protocol outages?", scope=("iter_oracle",), max_hops=3, limit=10)
+    assert len(ores.sub_queries) >= 3
     cited_locs = " ".join(c.location for c in ores.citations)
     assert "hop1.md" in cited_locs
     assert "hop2.md" in cited_locs
+    assert "hop3.md" in cited_locs
 
 
 def test_multi_agent_discovery_engine_context_wiring_and_bash_sql_ast(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

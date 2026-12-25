@@ -98,15 +98,16 @@ def _plan_sub_queries(question: str) -> tuple[list[str], list[str]]:
         return base_sq, base_syms
 
 
-def _derive_hop2_followup(
+def _derive_next_hop_followup(
     question: str,
-    round1_citations: Sequence[OracleCitation],
+    recent_citations: Sequence[OracleCitation],
     already_queried: set[str],
+    seen_terms: set[str],
 ) -> tuple[str, list[str]]:
-    """Derive a targeted Round 2 follow-up query and newly discovered bridge symbols from Round 1 evidence."""
+    """Derive the next iterative multi-hop follow-up query and newly discovered bridge symbols."""
     doc_snippets = [
         (c.location, c.snippet)
-        for c in round1_citations
+        for c in recent_citations
         if c.origin in ("hybrid_doc", "hippo_ppr")
     ][:4]
     if not doc_snippets:
@@ -116,11 +117,11 @@ def _derive_hop2_followup(
     if active_llm_provider():
         ev_block = "\n---\n".join(f"{loc}:\n{snip[:400]}" for loc, snip in doc_snippets)
         prompt = (
-            "Given the original question and Round 1 retrieved snippets, identify any missing "
-            "2nd-hop bridge entity/mechanism/symbol needed to fully answer the question and emit "
+            "Given the original question and the latest retrieved snippets, identify any missing "
+            "next-hop bridge entity/mechanism/symbol needed to answer the question and emit "
             'ONE concise follow-up search query as JSON: {"followup_query": "...", "bridge_symbols": ["..."]}. '
-            'Return {"followup_query": "", "bridge_symbols": []} if Round 1 already covers everything.\n\n'
-            f"Question: {question}\n\nRound 1 Evidence:\n{ev_block}"
+            'Return {"followup_query": "", "bridge_symbols": []} if evidence already covers the full chain.\n\n'
+            f"Question: {question}\nAlready queried: {sorted(already_queried)}\n\nLatest Evidence:\n{ev_block}"
         )
         raw, err = call_llm(prompt, json_mode=True, timeout=15.0)
         if not err and raw:
@@ -137,17 +138,17 @@ def _derive_hop2_followup(
             except Exception:
                 pass
 
-    # Path B: Zero-LLM statistical bridge extraction from Round 1 top passages
+    # Path B: Zero-LLM statistical bridge extraction from the latest frontier passages
     q_low = question.lower()
-    q_toks = set(split_code_tokens(question))
     extracted = StatisticalPhraseExtractor().extract_batch(doc_snippets, max_phrases=8)
     bridges: list[str] = []
     for phrases, _ in extracted:
         for ph in phrases:
             low = ph.lower()
-            if low in q_low or low in q_toks:
+            if low in q_low or low in seen_terms:
                 continue
-            if all(t in q_toks for t in split_code_tokens(ph)):
+            ph_toks = split_code_tokens(ph)
+            if not ph_toks or all(t in seen_terms for t in ph_toks):
                 continue
             if ph not in bridges:
                 bridges.append(ph)
@@ -317,9 +318,10 @@ def run_oracle(
     scope: Sequence[str] | None = None,
     include_web: bool = False,
     synthesize: bool = False,
+    max_hops: int = 3,
     limit: int = 12,
 ) -> OracleResult:
-    """Execute iterative multi-hop grounded retrieval across AST, Hybrid Docs, HippoRAG-2, CodeGraph, Memory, and Web."""
+    """Execute adaptive N-hop grounded retrieval across AST, Triple-Fusion Docs, HippoRAG-2, CodeGraph, Memory, and Web."""
     errors: dict[str, str] = {}
     if sources:
         ing = atlas.index_sources(sources)
@@ -392,29 +394,42 @@ def run_oracle(
             snippet=f"{h.title}\n{h.snippet}".strip(),
         ))
 
-    # Round 2 (Iterative Agentic Evidence-Chained Hop): follow newly discovered bridges from Round 1
+    # Adaptive Iterative Multi-Hop Expansion (hops 2..max_hops; stops automatically on convergence)
     already_q = {sq.lower() for sq in sub_queries}
-    followup_q, bridge_syms = _derive_hop2_followup(question, citations, already_q)
-    for bs in bridge_syms:
-        if bs not in related_symbols and len(related_symbols) < 12:
-            related_symbols.append(bs)
-    if followup_q:
+    seen_terms = set(split_code_tokens(question))
+    frontier: list[OracleCitation] = list(citations)
+    clamped_hops = max(1, min(int(max_hops), 5))
+    for _hop in range(2, clamped_hops + 1):
+        followup_q, bridge_syms = _derive_next_hop_followup(question, frontier, already_q, seen_terms)
+        if not followup_q:
+            break
+        already_q.add(followup_q.lower())
+        seen_terms.update(split_code_tokens(followup_q))
         sub_queries.append(followup_q)
-        hop2_docs = atlas.search_docs(query=followup_q, mode="hybrid", limit=4, scope=scope)
-        for h in hop2_docs.hits:
+        for bs in bridge_syms:
+            if bs not in related_symbols and len(related_symbols) < 12:
+                related_symbols.append(bs)
+        hop_docs = atlas.search_docs(query=followup_q, mode="hybrid", limit=4, scope=scope)
+        newly_added: list[OracleCitation] = []
+        for h in hop_docs.hits:
             loc = f"{h.source}:{h.rel_path}:L{h.start_line}-L{h.end_line}"
             if loc in seen_loc:
                 continue
             seen_loc.add(loc)
             doc_idx += 1
-            citations.append(OracleCitation(
+            cite = OracleCitation(
                 cite_id=f"C{doc_idx}",
                 origin="hybrid_doc",
                 source=h.source,
                 location=f"{h.rel_path}:L{h.start_line}-L{h.end_line}",
                 score=h.score,
                 snippet=f"{h.title}\n{h.snippet}".strip(),
-            ))
+            )
+            citations.append(cite)
+            newly_added.append(cite)
+        if not newly_added:
+            break
+        frontier = newly_added
 
     # Round 3: Code Dependency Graph expansion (including bridge symbols discovered in Rounds 1-2)
     graph_idx = 0

@@ -164,6 +164,7 @@ class _OracleArgs(AtlasBaseModel):
     project: str = Field(default="")
     include_web: bool = Field(default=False)
     synthesize: bool = Field(default=False)
+    max_hops: int = Field(default=3, ge=1, le=5)
     limit: int = Field(default=12, ge=1, le=30)
 
 
@@ -917,15 +918,17 @@ def atlas_oracle(
     project: str = "",
     include_web: bool = False,
     synthesize: bool = False,
+    max_hops: int = 3,
     limit: int = 12,
 ) -> str:
-    """Multi-hop deep research across AST symbols, hybrid docs/papers/OpenAPI/HF, call-graph, agent memory, and optional web."""
+    """Adaptive N-hop (up to ``max_hops=5``) deep research across AST symbols, Triple-Fusion docs/papers/OpenAPI/HF, HippoRAG-2, CodeGraph, memory, and optional web."""
     args = _OracleArgs(
         question=question,
         sources=sources,
         project=project,
         include_web=include_web,
         synthesize=synthesize,
+        max_hops=max_hops,
         limit=limit,
     )
     res = get_atlas().oracle(
@@ -934,6 +937,7 @@ def atlas_oracle(
         project=args.project,
         include_web=args.include_web,
         synthesize=args.synthesize,
+        max_hops=args.max_hops,
         limit=args.limit,
     )
     return _format_oracle(res)
