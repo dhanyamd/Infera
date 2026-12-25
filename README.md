@@ -57,7 +57,26 @@ flowchart LR
 
 1. **Epistemic Graph & Full-Cluster Traversal:** Stores issues, beliefs, experiments, papers, and code changes as typed records linked by directional evidence edges (`proves`, `disproves`, `narrows`, `requires`) in PostgreSQL. Splits the graph by top-level issue family and connected component into large, medium, and small clusters read round-robin by parallel DFS workers so smaller branches are never buried under dense hubs, surfacing cross-cluster links before hypothesis planning starts.
 2. **Domain-Agnostic R&D & Multi-Use-Case Execution:** Built to operate without domain presets across ML systems, silicon/RTL verification, biotech/chemistry, quantitative modeling, physics simulation, and complex software/infrastructure debugging. Supports invention, mechanism discovery, hyperparameter/kernel optimization, regression diagnosis, and fault isolation under pre-registered controls, isolated sandbox execution, and independent adversarial code checks.
-3. **Frontier Context Engine (`pkg-atlas`):** Open-source 20-tool MCP server (`stdio` and HTTP, with `--scope` per-project isolation and `--watch` live auto-sync via `watchfiles`). Combines **hybrid neural dense-vector + SQLite FTS5 BM25 + RRF + neural cross-encoder reranking** (quality-first auto-selection: `VOYAGE_API_KEY` `voyage-code-3`/`rerank-2`, `OPENAI_API_KEY` `text-embedding-3-large`, `GEMINI_API_KEY` `gemini-embedding-001`, `COHERE_API_KEY` `rerank-v3.5`, `JINA_API_KEY`, or config-driven local PyTorch `BAAI/bge-small-en-v1.5` + `cross-encoder/ms-marco-MiniLM-L-6-v2` on MPS/CUDA/CPU), **HippoRAG 2 Dual-Node Associative Personalized PageRank** (`mode="hippo"` — multi-hop associative retrieval across disconnected papers, PDFs, vaults, datasets, and code using multi-provider LLM OpenIE triples when an LLM key is configured or corpus-statistical TF-IDF offline), **multi-language `tree-sitter` AST chunking, import-aware symbol resolution (Python, JS/TS, Rust, Go, Java), persistent call/impact graphs, and Aider/RepoGraph-style Personalized PageRank repo maps** (`atlas_callers`, `atlas_impact`, `atlas_repomap`), **line-level regex grep** (`atlas_grep`), **git history/blame/diff context** (`atlas_git_context`), **cross-agent tiered memory & handoffs** (`atlas_memory_*`, `atlas_handoff`), **multi-hop cited `atlas_oracle`** (balanced across all evidence channels with optional `EXA_API_KEY` / `TAVILY_API_KEY` / `wesearch` web fallback and multi-provider LLM synthesis), and zero-exec ingestion across local repos, `.parquet`/`.jsonl`/`.csv` research data, Obsidian `vault:`, `openapi:` specs, `hf:` HuggingFace datasets, `pypi:`, `npm:`, `crates:`, `go:`, private/public `github:` (`GITHUB_TOKEN`), multi-discipline literature (`arxiv:`, `doi:`, PDFs), pluggable custom connectors (`register_connector`), and JS-rendered docs (`JINA_API_KEY`).
+3. **Primary Context Engine (`pkg-atlas` MCP):** Open-source 20-tool MCP server shared across all 7 discovery roles (`--context` / `--context-scope`) and runnable standalone (`stdio` / HTTP / `--watch`). See [Primary Context Engine (`pkg-atlas` MCP)](#primary-context-engine-pkg-atlas-mcp) below.
+
+---
+
+## Primary Context Engine (`pkg-atlas` MCP)
+
+Standard coding and RAG MCPs break down on real R&D because they only do 1-hop text lookup or only index code. `pkg-atlas` unifies four retrieval engines over one zero-setup SQLite primary store so every agent can pull exact primary evidence on demand across any domain:
+
+- **Triple-Fusion Default Retrieval (`BM25` + `Neural Dense` + `HippoRAG 2 PPR` → Cross-Encoder):** Automatically uses cloud SOTA models (`Voyage voyage-code-3/rerank-2`, `OpenAI text-embedding-3-large`, `Gemini gemini-embedding-001`, `Cohere rerank-v3.5`, `Jina`) or config-driven local PyTorch transformers (`BAAI/bge-small-en-v1.5` + `ms-marco-MiniLM-L-6-v2` on MPS/CUDA/CPU) with automatic IVF ANN indexing at scale. Max-evidence fusion hits **100% Recall@1** on exact code/flags and paraphrased single-hop queries while preserving **multi-hop HippoRAG 2 bridges** (Recognition Memory + vectorized `scipy.sparse` undirected PPR) when the answer never mentions the query's words.
+- **Structural Code Intelligence (`tree-sitter`):** Pure AST import disambiguation, leading doc-comment AST chunking, BFS blast-radius analysis (`atlas_callers`, `atlas_impact`), and Aider/RepoGraph-style directed PageRank repo maps (`atlas_repomap`) across Python, JS/TS, Rust, Go, Java, Bash, and SQL — plus exact `atlas_grep` and `atlas_git_context`.
+- **Adaptive `N`-Hop `atlas_oracle` & Cross-Agent Memory:** Iteratively chases bridge concepts and call chains across up to `max_hops=5` with balanced per-origin citations, optional web search (`Exa` / `Tavily` / `wesearch`), multi-provider LLM synthesis, and 5-tier cross-agent memory + handoff packets (`atlas_memory_*`, `atlas_handoff`).
+- **Universal Zero-Exec Ingestion (Any Domain, Any Format):** Indexes local repos, large logs/reports (`>512KB` head+tail preview), `.ipynb` notebooks, `.docx`/`.xlsx`/`.pptx`/`.epub`, `.pdf` folders, `.sqlite`/`.db`, `.npy`/`.npz` (`allow_pickle=False`), `.h5`/`.hdf5`, `.parquet`/`.jsonl`/`.csv`, local `.zip`/`.tar.*` archives, Obsidian `vault:`, `openapi:`, `hf:`, `github:`, `pypi:`, `npm:`, `crates:`, `go:`, `arxiv:`, `doi:`, JS-rendered web docs (`r.jina.ai`), and custom `register_connector` feeds.
+
+```bash
+# Attach lab repos, papers, notes, and datasets directly to an Infera campaign
+uv run infera --url http://127.0.0.1:8845 --context ./lab_repo,./papers,vault:./notes,arxiv:2502.14802
+
+# Or run pkg-atlas standalone for Cursor / Claude Code / Codex / Antigravity
+uv run python -m lab.pkg_atlas --watch ./my_repo --scope my_repo
+```
 
 ---
 
@@ -142,7 +161,7 @@ Infera/
 │   ├── tools.py                # Multi-CLI launcher (claude/gemini/sagent) & MCP/skills bench
 │   ├── sandbox.py              # Isolated local execution sandbox
 │   ├── modal_exec.py           # Remote Modal GPU execution bridge
-│   ├── pkg_atlas/              # 10-tool AST/MRO + SQLite FTS5 polyglot Context Engine MCP (`pkg-atlas`)
+│   ├── pkg_atlas/              # 20-tool Triple-Fusion + HippoRAG-2 + Tree-Sitter Context Engine MCP (`pkg-atlas`)
 │   ├── tui/                    # 12.5 Hz Ghostty/Textual + resvg-py Kitty Graphics UI (`infera-tui`)
 │   ├── skills/                 # Dynamically linked skills (`trax`, `priml`, `configgle`)
 │   ├── inventions/             # Discovered mechanisms, writeups, code & Modal GPU benchmark results

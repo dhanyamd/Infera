@@ -154,26 +154,33 @@ def _render_openapi_markdown(spec: dict[str, object], origin: str) -> list[tuple
 _SKIP_DIRS = frozenset({
     "__pycache__", ".git", ".hg", ".svn", ".venv", "venv", "node_modules",
     "dist", "build", "target", ".pytest_cache", ".mypy_cache", ".ruff_cache", ".tox",
+    ".pkg_atlas",
 })
+_STRUCTURED_BINARY_EXTS = frozenset({
+    ".pdf", ".parquet", ".docx", ".xlsx", ".pptx", ".epub",
+    ".sqlite", ".db", ".sqlite3", ".npy", ".npz", ".h5", ".hdf5",
+})
+_ARCHIVE_SUFFIXES = (".zip", ".tar", ".tar.gz", ".tgz", ".tar.bz2", ".tar.xz")
 _BINARY_EXTENSIONS = frozenset({
     ".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".ico", ".tiff",
-    ".pdf", ".zip", ".tar", ".gz", ".bz2", ".xz", ".7z", ".whl",
+    ".zip", ".tar", ".gz", ".bz2", ".xz", ".7z", ".whl",
     ".so", ".dylib", ".dll", ".exe", ".o", ".a", ".lib", ".wasm",
     ".pyc", ".pyo", ".class", ".jar", ".pt", ".pth", ".ckpt",
-    ".safetensors", ".onnx", ".parquet", ".feather", ".npy", ".npz",
-    ".h5", ".hdf5", ".db", ".sqlite", ".sqlite3",
+    ".safetensors", ".onnx", ".feather",
     ".mp3", ".mp4", ".wav", ".flac", ".avi", ".mov",
     ".woff", ".woff2", ".ttf", ".otf", ".eot",
 })
 _NON_CODE_TEXT_EXTENSIONS = frozenset({
     ".md", ".mdx", ".rst", ".txt", ".csv", ".tsv", ".json", ".yaml",
-    ".yml", ".toml", ".ini", ".cfg", ".conf", ".lock", ".log",
+    ".yml", ".toml", ".ini", ".cfg", ".conf", ".lock", ".log", ".rpt", ".ipynb",
 })
 _DOC_FILENAMES = frozenset({
     "README", "README.md", "README.rst", "README.txt",
     "CHANGELOG.md", "CONTRIBUTING.md", "LICENSE", "Makefile", "Dockerfile",
 })
 _MAX_FILE_BYTES = 512 * 1024
+_MAX_LARGE_TEXT_BYTES = 500 * 1024 * 1024
+_MAX_STRUCTURED_BYTES = 100 * 1024 * 1024
 _HEADING_RE = re.compile(r"^\s{0,3}(#{1,6})\s+(.+?)\s*$")
 _GITHUB_URL_RE = re.compile(r"^https?://github\.com/([^/]+)/([^/#?]+?)(?:\.git)?/?(?:tree/([^/#?]+))?/?$")
 _ARXIV_ID_RE = re.compile(r"(?:arxiv\.org/(?:abs|pdf)/|arxiv:)([0-9]{4}\.[0-9]{4,5}(?:v\d+)?|[a-z-]+/\d{7})", re.I)
@@ -414,14 +421,252 @@ def _format_jsonl_preview(path: Path, raw_text: str) -> str:
     return "\n".join(out) + "\n"
 
 
+def _read_large_text_preview(path: Path, size_bytes: int) -> str:
+    """Read head + tail preview of large UTF-8 logs, reports, or data files (>512KB) without loading gigabytes."""
+    head_bytes = 128 * 1024
+    tail_bytes = 128 * 1024
+    with path.open("rb") as fh:
+        head = fh.read(head_bytes).decode("utf-8", errors="replace")
+        fh.seek(max(0, size_bytes - tail_bytes))
+        tail = fh.read(tail_bytes).decode("utf-8", errors="replace")
+    mb = size_bytes / (1024 * 1024)
+    return (
+        f"# Large Text File: {path.name} ({mb:.2f} MB — Head & Tail Preview)\n\n"
+        f"## Head\n{head}\n\n"
+        f"## Tail (latest entries / final summary)\n{tail}\n"
+    )
+
+
+def _format_ipynb_preview(path: Path, raw_text: str) -> str:
+    """Extract clean markdown, code, and text outputs from a Jupyter ``.ipynb`` notebook (stripping base64 blobs)."""
+    try:
+        nb = json.loads(raw_text)
+    except Exception:
+        return raw_text
+    cells = nb.get("cells")
+    if not isinstance(cells, list):
+        return raw_text
+    lines = [f"# Jupyter Notebook: {path.name} ({len(cells)} cells)"]
+    for idx, cell in enumerate(cells[:250], start=1):
+        if not isinstance(cell, dict):
+            continue
+        ctype = str(cell.get("cell_type") or "code")
+        src = cell.get("source") or ""
+        body = "".join(src) if isinstance(src, list) else str(src)
+        body = body.strip()
+        if not body:
+            continue
+        lines.append(f"\n## Cell {idx} ({ctype})")
+        if ctype == "code":
+            lines.append(f"```python\n{body[:3000]}\n```")
+            outs = cell.get("outputs") or []
+            out_txts: list[str] = []
+            for out in outs[:6]:
+                if not isinstance(out, dict):
+                    continue
+                if "text" in out:
+                    t = out["text"]
+                    out_txts.append(("".join(t) if isinstance(t, list) else str(t)).strip()[:600])
+                elif isinstance(out.get("data"), dict) and "text/plain" in out["data"]:
+                    t = out["data"]["text/plain"]
+                    out_txts.append(("".join(t) if isinstance(t, list) else str(t)).strip()[:600])
+                elif out.get("output_type") == "error":
+                    out_txts.append(f"{out.get('ename', 'Error')}: {out.get('evalue', '')}"[:400])
+            clean_outs = [t for t in out_txts if t]
+            if clean_outs:
+                lines.append("Output:\n```\n" + "\n".join(clean_outs)[:1200] + "\n```")
+        else:
+            lines.append(body[:3000])
+    return "\n".join(lines) + "\n"
+
+
+def _xml_text(xml_bytes: bytes) -> list[str]:
+    root = ET.fromstring(xml_bytes)
+    parts: list[str] = []
+    for elem in root.iter():
+        if elem.text and elem.text.strip():
+            parts.append(elem.text.strip())
+    return parts
+
+
+def _format_office_preview(path: Path) -> str:
+    """Zero-dependency pure-stdlib text/table extractor for ``.docx``, ``.xlsx``, ``.pptx``, and ``.epub``."""
+    suf = path.suffix.lower()
+    try:
+        with zipfile.ZipFile(path) as zf:
+            names = zf.namelist()
+            if suf == ".docx":
+                if "word/document.xml" not in names:
+                    return f"# Document: {path.name}\n(No word/document.xml found)\n"
+                root = ET.fromstring(zf.read("word/document.xml")[:8_000_000])
+                paras: list[str] = []
+                for p in root.iter():
+                    if p.tag.endswith("}p") or p.tag == "p":
+                        txt = "".join(t.text or "" for t in p.iter() if t.tag.endswith("}t") or t.tag == "t").strip()
+                        if txt:
+                            paras.append(txt)
+                return f"# DOCX Document: {path.name}\n\n" + "\n\n".join(paras[:1500]) + "\n"
+
+            if suf == ".xlsx":
+                shared: list[str] = []
+                if "xl/sharedStrings.xml" in names:
+                    ss_root = ET.fromstring(zf.read("xl/sharedStrings.xml")[:8_000_000])
+                    for si in ss_root.iter():
+                        if si.tag.endswith("}si") or si.tag == "si":
+                            shared.append("".join(t.text or "" for t in si.iter() if t.tag.endswith("}t") or t.tag == "t"))
+                sheets = sorted(n for n in names if n.startswith("xl/worksheets/sheet") and n.endswith(".xml"))
+                out = [f"# XLSX Workbook: {path.name} ({len(sheets)} sheet(s))"]
+                for s_name in sheets[:15]:
+                    s_root = ET.fromstring(zf.read(s_name)[:8_000_000])
+                    out.append(f"\n## {Path(s_name).stem}")
+                    row_cnt = 0
+                    for row in s_root.iter():
+                        if not (row.tag.endswith("}row") or row.tag == "row"):
+                            continue
+                        vals: list[str] = []
+                        for c in row:
+                            if not (c.tag.endswith("}c") or c.tag == "c"):
+                                continue
+                            ctype = c.attrib.get("t", "")
+                            v_el = next((ch for ch in c if ch.tag.endswith("}v") or ch.tag == "v"), None)
+                            if v_el is not None and v_el.text is not None:
+                                if ctype == "s" and v_el.text.isdigit() and int(v_el.text) < len(shared):
+                                    vals.append(shared[int(v_el.text)].replace("\n", " "))
+                                else:
+                                    vals.append(v_el.text)
+                            else:
+                                inline = "".join(t.text or "" for t in c.iter() if t.tag.endswith("}t") or t.tag == "t")
+                                vals.append(inline.replace("\n", " "))
+                        if any(vals):
+                            out.append(" | ".join(vals[:40]))
+                            row_cnt += 1
+                            if row_cnt >= 60:
+                                break
+                return "\n".join(out) + "\n"
+
+            if suf == ".pptx":
+                slides = sorted(
+                    (n for n in names if n.startswith("ppt/slides/slide") and n.endswith(".xml")),
+                    key=lambda n: int(re.search(r"(\d+)\.xml$", n).group(1)) if re.search(r"(\d+)\.xml$", n) else 0,
+                )
+                out = [f"# PPTX Deck: {path.name} ({len(slides)} slides)"]
+                for idx, sl in enumerate(slides[:120], start=1):
+                    texts = _xml_text(zf.read(sl)[:2_000_000])
+                    if texts:
+                        out.append(f"\n## Slide {idx}\n" + "\n".join(texts))
+                return "\n".join(out) + "\n"
+
+            if suf == ".epub":
+                htmls = sorted(n for n in names if n.lower().endswith((".xhtml", ".html", ".htm")))
+                out = [f"# EPUB Book: {path.name} ({len(htmls)} chapters)"]
+                for idx, ch in enumerate(htmls[:80], start=1):
+                    raw_h = zf.read(ch)[:2_000_000].decode("utf-8", errors="replace")
+                    txt = re.sub(r"<[^>]+>", " ", raw_h)
+                    txt = " ".join(txt.split())
+                    if txt:
+                        out.append(f"\n## Section {idx} ({Path(ch).name})\n{txt[:4000]}")
+                return "\n".join(out) + "\n"
+    except Exception as exc:
+        return f"# Office File: {path.name}\n(Read error: {type(exc).__name__}: {exc})\n"
+    return ""
+
+
+def _format_sqlite_preview(path: Path) -> str:
+    """Strictly read-only SQLite database schema, row-count, and sample-row summarizer."""
+    import sqlite3
+
+    try:
+        conn = sqlite3.connect(f"file:{path.resolve()}?mode=ro", uri=True, timeout=5.0)
+        try:
+            tables = [
+                r[0]
+                for r in conn.execute(
+                    "SELECT name FROM sqlite_master WHERE type IN ('table', 'view') AND name NOT LIKE 'sqlite_%' ORDER BY name"
+                ).fetchall()
+            ]
+            out = [f"# SQLite Database: {path.name} ({len(tables)} tables/views)"]
+            for tbl in tables[:50]:
+                q_tbl = '"' + tbl.replace('"', '""') + '"'
+                cols = [f"`{c[1]}` ({c[2] or 'ANY'})" for c in conn.execute(f"PRAGMA table_info({q_tbl})").fetchall()]
+                try:
+                    cnt = conn.execute(f"SELECT COUNT(*) FROM {q_tbl}").fetchone()[0]
+                except Exception:
+                    cnt = "?"
+                out.append(f"\n## Table `{tbl}` (rows={cnt})\nColumns: {', '.join(cols[:40])}")
+                try:
+                    cur = conn.execute(f"SELECT * FROM {q_tbl} LIMIT 3")
+                    col_names = [d[0] for d in (cur.description or ())]
+                    for row in cur.fetchall():
+                        rec = {k: (f"<{len(v)}B blob>" if isinstance(v, bytes) else v) for k, v in zip(col_names, row)}
+                        out.append("```json\n" + json.dumps(rec, default=str)[:600] + "\n```")
+                except Exception:
+                    pass
+            return "\n".join(out) + "\n"
+        finally:
+            conn.close()
+    except Exception as exc:
+        return f"# SQLite Database: {path.name}\n(Read error: {type(exc).__name__}: {exc})\n"
+
+
+def _format_numpy_preview(path: Path) -> str:
+    """Zero-exec (``allow_pickle=False``) NumPy ``.npy`` / ``.npz`` array schema & statistics preview."""
+    import numpy as np
+
+    def _summarize(name: str, arr: np.ndarray) -> str:
+        line = f"- `{name}`: shape=`{tuple(arr.shape)}`, dtype=`{arr.dtype}`"
+        if arr.size > 0 and np.issubdtype(arr.dtype, np.number):
+            flat = arr.ravel()[:200_000].astype(np.float64, copy=False)
+            fin = flat[np.isfinite(flat)]
+            if fin.size > 0:
+                line += f", min={fin.min():.4g}, max={fin.max():.4g}, mean={fin.mean():.4g}, std={fin.std():.4g}"
+            if arr.size <= 16:
+                line += f", values={arr.tolist()}"
+        return line
+
+    try:
+        if path.suffix.lower() == ".npy":
+            arr = np.load(path, allow_pickle=False)
+            return f"# NumPy Array: {path.name}\n{_summarize(path.stem, arr)}\n"
+        with np.load(path, allow_pickle=False) as data:
+            lines = [f"# NumPy Archive: {path.name} ({len(data.files)} arrays)"]
+            for k in data.files[:80]:
+                lines.append(_summarize(k, data[k]))
+            return "\n".join(lines) + "\n"
+    except Exception as exc:
+        return f"# NumPy File: {path.name}\n(Read error: {type(exc).__name__}: {exc})\n"
+
+
+def _format_hdf5_preview(path: Path) -> str:
+    """Inspect ``.h5`` / ``.hdf5`` dataset tree, shapes, dtypes, and attributes when ``h5py`` is installed."""
+    try:
+        import h5py  # type: ignore[import-not-found]
+    except Exception:
+        sz_mb = path.stat().st_size / (1024 * 1024)
+        return f"# HDF5 Archive: {path.name} ({sz_mb:.2f} MB)\n(Install `h5py` to inspect internal HDF5 dataset schemas.)\n"
+    try:
+        lines = [f"# HDF5 Archive: {path.name}"]
+        with h5py.File(path, "r") as hf:
+            def _visit(name: str, obj: object) -> None:
+                if len(lines) >= 120:
+                    return
+                if hasattr(obj, "shape") and hasattr(obj, "dtype"):
+                    lines.append(f"- dataset `/{name}`: shape=`{tuple(obj.shape)}`, dtype=`{obj.dtype}`")  # type: ignore[attr-defined]
+                else:
+                    lines.append(f"- group `/{name}`")
+            hf.visititems(_visit)
+        return "\n".join(lines) + "\n"
+    except Exception as exc:
+        return f"# HDF5 Archive: {path.name}\n(Read error: {type(exc).__name__}: {exc})\n"
+
+
 def _is_indexable_text_file(path: Path) -> bool:
     if any(part in _SKIP_DIRS for part in path.parts):
         return False
     suf = path.suffix.lower()
-    if suf == ".parquet":
+    if suf in _STRUCTURED_BINARY_EXTS:
         try:
             sz = path.stat().st_size
-            return 0 < sz <= 50 * 1024 * 1024
+            return 0 < sz <= _MAX_STRUCTURED_BYTES
         except OSError:
             return False
     if suf in _BINARY_EXTENSIONS:
@@ -430,7 +675,7 @@ def _is_indexable_text_file(path: Path) -> bool:
         size = path.stat().st_size
     except OSError:
         return False
-    if size <= 0 or size > _MAX_FILE_BYTES:
+    if size <= 0 or size > _MAX_LARGE_TEXT_BYTES:
         return False
     try:
         with path.open("rb") as fh:
@@ -546,7 +791,7 @@ class SourceLibrary:
                 if any(part in _SKIP_DIRS for part in path.parts):
                     continue
                 suf = path.suffix.lower()
-                if suf != ".parquet" and suf in _BINARY_EXTENSIONS:
+                if suf not in _STRUCTURED_BINARY_EXTS and suf in _BINARY_EXTENSIONS:
                     continue
                 try:
                     st = path.stat()
@@ -555,6 +800,9 @@ class SourceLibrary:
                 rel = path.name if root.is_file() else str(path.relative_to(root))
                 fp = (int(st.st_mtime_ns), int(st.st_size))
                 abs_str = str(path.resolve())
+                # Never try to index our own active pkg-atlas SQLite store
+                if abs_str == str(self._db_file.resolve()):
+                    continue
                 # Fast mtime+size check BEFORE opening file to sniff UTF-8 bytes!
                 if existing_fp.get(rel) == fp:
                     current_meta[rel] = (abs_str, fp[0], fp[1])
@@ -562,15 +810,45 @@ class SourceLibrary:
                 if not _is_indexable_text_file(path):
                     continue
                 current_meta[rel] = (abs_str, fp[0], fp[1])
+                if suf == ".pdf":
+                    try:
+                        content = extract_pdf_to_markdown(path.read_bytes(), title=path.name)
+                    except Exception as exc:
+                        content = f"# PDF: {path.name}\n(Read error: {type(exc).__name__}: {exc})\n"
+                    changed_chunks[rel] = _chunk_file_lines(label, rel, abs_str, content)
+                    continue
                 if suf == ".parquet":
                     content = _format_parquet_preview(path)
                     changed_chunks[rel] = _chunk_file_lines(label, rel, abs_str, content)
                     continue
+                if suf in (".docx", ".xlsx", ".pptx", ".epub"):
+                    content = _format_office_preview(path)
+                    changed_chunks[rel] = _chunk_file_lines(label, rel, abs_str, content)
+                    continue
+                if suf in (".sqlite", ".db", ".sqlite3"):
+                    content = _format_sqlite_preview(path)
+                    changed_chunks[rel] = _chunk_file_lines(label, rel, abs_str, content)
+                    continue
+                if suf in (".npy", ".npz"):
+                    content = _format_numpy_preview(path)
+                    changed_chunks[rel] = _chunk_file_lines(label, rel, abs_str, content)
+                    continue
+                if suf in (".h5", ".hdf5"):
+                    content = _format_hdf5_preview(path)
+                    changed_chunks[rel] = _chunk_file_lines(label, rel, abs_str, content)
+                    continue
                 try:
+                    if st.st_size > _MAX_FILE_BYTES:
+                        content = _read_large_text_preview(path, int(st.st_size))
+                        changed_chunks[rel] = _chunk_file_lines(label, rel, abs_str, content)
+                        continue
                     content = path.read_text(encoding="utf-8", errors="replace")
                 except OSError:
                     continue
-                if suf in (".csv", ".tsv"):
+                if suf == ".ipynb":
+                    content = _format_ipynb_preview(path, content)
+                    changed_chunks[rel] = _chunk_file_lines(label, rel, abs_str, content)
+                elif suf in (".csv", ".tsv"):
                     content = _format_tabular_preview(path, content)
                     changed_chunks[rel] = _chunk_file_lines(label, rel, abs_str, content)
                 elif suf == ".jsonl":
@@ -1128,6 +1406,16 @@ class SourceLibrary:
             if local_cand.is_file() and local_cand.suffix.lower() == ".pdf":
                 lbl, kind, root = self._fetch_pdf_or_arxiv(raw)
                 return self._ingest_directory(label or lbl, kind, root)
+            if local_cand.is_file() and local_cand.name.lower().endswith(_ARCHIVE_SUFFIXES):
+                digest = hashlib.sha256(local_cand.read_bytes()).hexdigest()[:12]
+                dest = self._cache_root / "archives" / f"{local_cand.stem}-{digest}"
+                if not (dest.is_dir() and any(dest.iterdir())):
+                    blob = local_cand.read_bytes()
+                    if local_cand.name.lower().endswith(".zip"):
+                        _safe_extract_zip(blob, dest, strip_top_dir=False)
+                    else:
+                        _safe_extract_tar(blob, dest, strip_top_dir=False)
+                return self._ingest_directory(label or local_cand.name, "local", dest)
             return self._ingest_directory(label or local_cand.name, "local", local_cand)
 
         low = raw.lower()

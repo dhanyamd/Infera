@@ -952,3 +952,105 @@ def test_multi_agent_discovery_engine_context_wiring_and_bash_sql_ast(tmp_path: 
         source="s", rel_path="schema.sql", abs_path="/tmp/schema.sql", text="CREATE TABLE metrics (id INT);\n"
     )
     assert len(sql_nodes) >= 0 and len(sql_chunks) >= 1
+
+
+def test_universal_lab_format_extractors_logs_ipynb_office_sqlite_numpy_and_archives(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verify domain-agnostic ingestion of large logs, .ipynb, .docx/.xlsx/.pptx, .sqlite, .npy/.npz, and .zip archives."""
+    import json
+    import sqlite3
+    import zipfile
+
+    import numpy as np
+
+    from lab.pkg_atlas.indexer import PackageAtlas
+
+    monkeypatch.setenv("PKG_ATLAS_EMBEDDER", "hash")
+    monkeypatch.setenv("PKG_ATLAS_RERANKER", "lexical")
+
+    lab_dir = tmp_path / "lab_dump"
+    lab_dir.mkdir()
+
+    # 1. Large UTF-8 log (>512KB) preserves both head config and tail final metric!
+    big_log = (
+        "RUN_HEADER: experiment=cryo_stability_v9 seed=42\n"
+        + ("step=100 loss=2.1000\n" * 35_000)
+        + "FINAL_SUMMARY: converged_val_ppl=38.42 status=PASSED_TAIL_MARKER\n"
+    )
+    assert len(big_log.encode()) > 512 * 1024
+    (lab_dir / "train_big.log").write_text(big_log, encoding="utf-8")
+
+    # 2. Jupyter notebook (.ipynb) strips base64 image noise and keeps markdown + code + stdout
+    nb = {
+        "cells": [
+            {"cell_type": "markdown", "source": ["# Cryo Assay Notebook\n", "Measures `ZetaAffinity` decay."]},
+            {
+                "cell_type": "code",
+                "source": ["print('mean_zeta_kd=14.7nM')"],
+                "outputs": [
+                    {"output_type": "stream", "text": ["mean_zeta_kd=14.7nM\n"]},
+                    {"output_type": "display_data", "data": {"image/png": "iVBORw0KGgoAAAANSUhEUg==" * 500}},
+                ],
+            },
+        ],
+        "nbformat": 4,
+    }
+    (lab_dir / "assay.ipynb").write_text(json.dumps(nb), encoding="utf-8")
+
+    # 3. Office files (.docx, .xlsx, .pptx) via zero-dep stdlib zipfile + XML
+    with zipfile.ZipFile(lab_dir / "protocol.docx", "w") as zf:
+        zf.writestr(
+            "word/document.xml",
+            '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">'
+            "<w:body><w:p><w:r><w:t>Sterile buffer pH 7.4 ProtocolAlpha99</w:t></w:r></w:p></w:body></w:document>",
+        )
+    with zipfile.ZipFile(lab_dir / "results.xlsx", "w") as zf:
+        zf.writestr(
+            "xl/sharedStrings.xml",
+            '<sst xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'
+            "<si><t>CompoundName</t></si><si><t>OrionCompound7</t></si></sst>",
+        )
+        zf.writestr(
+            "xl/worksheets/sheet1.xml",
+            '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>'
+            '<row r="1"><c r="A1" t="s"><v>0</v></c></row>'
+            '<row r="2"><c r="A2" t="s"><v>1</v></c><c r="B2"><v>99.5</v></c></row>'
+            "</sheetData></worksheet>",
+        )
+    with zipfile.ZipFile(lab_dir / "review.pptx", "w") as zf:
+        zf.writestr(
+            "ppt/slides/slide1.xml",
+            '<p:sld xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" '
+            'xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">'
+            "<p:cSld><p:spTree><p:sp><p:txBody><a:p><a:r><a:t>Tapeout Milestone HeliosRev3</a:t></a:r></a:p></p:txBody></p:sp></p:spTree></p:cSld></p:sld>",
+        )
+
+    # 4. Read-only SQLite experiment database + NumPy .npz archive
+    exp_db = lab_dir / "runs.sqlite"
+    conn = sqlite3.connect(str(exp_db))
+    conn.execute("CREATE TABLE sweep_runs (run_id TEXT, accuracy REAL)")
+    conn.execute("INSERT INTO sweep_runs VALUES ('run_kestrel_77', 0.964)")
+    conn.commit()
+    conn.close()
+
+    np.savez(lab_dir / "activations.npz", layer0_grad=np.array([1.0, 2.0, 3.0], dtype=np.float32))
+
+    # 5. Local compressed .zip archive ingested directly via index_sources
+    arch_zip = tmp_path / "bundle.zip"
+    with zipfile.ZipFile(arch_zip, "w") as zf:
+        zf.writestr("notes/finding.md", "# Archived Finding\nQuantumFluxGate calibration constant = 0.0042.\n")
+
+    atlas = PackageAtlas(default_packages=(), cache_root=tmp_path / "uc", store_path=tmp_path / "us.sqlite")
+    ing = atlas.index_sources([str(lab_dir), str(arch_zip)])
+    assert ing.errors == {}
+
+    assert any("train_big.log" in h.rel_path for h in atlas.search_docs("PASSED_TAIL_MARKER cryo_stability_v9", mode="bm25").hits)
+    assert any("assay.ipynb" in h.rel_path for h in atlas.search_docs("ZetaAffinity mean_zeta_kd", mode="bm25").hits)
+    assert any("protocol.docx" in h.rel_path for h in atlas.search_docs("ProtocolAlpha99", mode="bm25").hits)
+    assert any("results.xlsx" in h.rel_path for h in atlas.search_docs("OrionCompound7", mode="bm25").hits)
+    assert any("review.pptx" in h.rel_path for h in atlas.search_docs("HeliosRev3", mode="bm25").hits)
+    assert any("runs.sqlite" in h.rel_path for h in atlas.search_docs("sweep_runs run_kestrel_77", mode="bm25").hits)
+    assert any("activations.npz" in h.rel_path for h in atlas.search_docs("layer0_grad float32", mode="bm25").hits)
+    assert any("finding.md" in h.rel_path for h in atlas.search_docs("QuantumFluxGate", mode="bm25").hits)

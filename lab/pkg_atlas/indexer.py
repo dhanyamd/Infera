@@ -1057,13 +1057,16 @@ class PackageAtlas:
 
     def index_sources(
         self,
-        sources: str,
+        sources: str | Sequence[str],
         *,
         label: str = "",
         max_pages: int = 10,
     ) -> IndexSourcesResult:
-        """Concurrently ingest PyPI, npm, crates, GitHub, arXiv, PDF, web docs, or local repos."""
-        specs = [s.strip() for s in sources.split(",") if s.strip()]
+        """Concurrently ingest PyPI, npm, crates, GitHub, arXiv, PDF, web docs, archives, or local repos."""
+        if isinstance(sources, str):
+            specs = [s.strip() for s in sources.split(",") if s.strip()]
+        else:
+            specs = [s.strip() for item in sources for s in str(item).split(",") if s.strip()]
         res = self.sources.ingest_many(specs, label=label, max_pages=max_pages)
         with self._lock:
             for item in res.indexed:
