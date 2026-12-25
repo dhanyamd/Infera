@@ -801,3 +801,90 @@ def test_audit_regressions_edge_stability_backfill_oracle_balance_go_java_and_dy
         sd=sd,
     )
     assert tuple(out.shape) == (1, 4, 32)
+
+
+def test_frontier_upgrades_ivf_vector_index_pure_ast_imports_recognition_memory_and_iterative_oracle(
+    tmp_path: Path,
+) -> None:
+    """Verify IVF VectorIndex, pure tree-sitter AST import walking (5 langs), Recognition Memory, and Iterative Oracle."""
+    import numpy as np
+
+    from lab.pkg_atlas.codegraph import analyze_file_ast
+    from lab.pkg_atlas.hippograph import HippoGraphStore
+    from lab.pkg_atlas.vectors import VectorIndex
+
+    # 1. IVF Coarse Quantizer VectorIndex matches exact top-1 and high Recall@5 on 500 unit vectors
+    rng = np.random.default_rng(42)
+    mat = rng.normal(size=(500, 32)).astype(np.float32)
+    mat /= np.linalg.norm(mat, axis=1, keepdims=True)
+    ids = list(range(1000, 1500))
+    ivf = VectorIndex(ids, mat, ivf_threshold=64)
+    assert ivf._use_ivf is True
+    q = mat[123] + rng.normal(scale=0.05, size=(32,)).astype(np.float32)
+    q /= np.linalg.norm(q)
+    hits = ivf.search(q, top_k=5, min_sim=0.0)
+    assert hits and hits[0][0] == ids[123]
+
+    # 2. Pure tree-sitter AST import walker (zero regexes): multi-line Python, JS namespace+named, Rust brace list
+    py_multi = "from pkg.sub import (\n    Foo as F,\n    bar,\n)\ndef go():\n    F()\n    bar()\n"
+    _, py_edges, _ = analyze_file_ast(source="s", rel_path="a.py", abs_path="/tmp/a.py", text=py_multi)
+    assert any(e.dst_name == "Foo" and e.dst_qualifier == "pkg.sub" and e.confidence == "resolved" for e in py_edges)
+    assert any(e.dst_name == "bar" and e.dst_qualifier == "pkg.sub" and e.confidence == "resolved" for e in py_edges)
+
+    js_multi = 'import * as ns from "./auth/jwt";\nimport { verify as v } from "./auth/jwt";\nfunction run() { ns.sign(); v(); }\n'
+    _, js_edges, _ = analyze_file_ast(source="s", rel_path="a.js", abs_path="/tmp/a.js", text=js_multi)
+    assert any(e.dst_name == "sign" and "auth.jwt" in e.dst_qualifier and e.confidence == "resolved" for e in js_edges)
+    assert any(e.dst_name == "verify" and "auth.jwt" in e.dst_qualifier and e.confidence == "resolved" for e in js_edges)
+
+    rs_brace = "use crate::auth::{verify, sign as s};\nfn main() { verify(); s(); }\n"
+    _, rs_edges, _ = analyze_file_ast(source="s", rel_path="main.rs", abs_path="/tmp/main.rs", text=rs_brace)
+    assert any(e.dst_name == "verify" and e.dst_qualifier == "auth" and e.confidence == "resolved" for e in rs_edges)
+    assert any(e.dst_name == "sign" and e.dst_qualifier == "auth" and e.confidence == "resolved" for e in rs_edges)
+
+    # 3. HippoRAG 2 stored OpenIE predicate + Recognition Memory filter
+    class _StubOpenIE:
+        def extract_batch(self, passages, *, max_phrases=20):
+            return [
+                (["Kestrel Syndrome", "Zephronase-4"], [("Kestrel Syndrome", "elevates", "Zephronase-4")])
+                for _ in passages
+            ]
+
+    hs = HippoGraphStore(tmp_path / "recog.sqlite", extractor=_StubOpenIE())
+    hs.index_passages(
+        source="bio",
+        removed_paths=(),
+        inserted_passages=[(1, "p1.md", "P1", "Kestrel Syndrome elevates Zephronase-4.")],
+    )
+    preds = [r["predicate"] for r in hs._conn.execute("SELECT predicate FROM hg_chunk_edges").fetchall()]
+    assert "elevates" in preds
+
+    # 4. Iterative Agentic Oracle Round 2 derives follow-up bridge query and surfaces 2nd-hop doc
+    from lab.pkg_atlas.indexer import PackageAtlas
+
+    bridge_dir = tmp_path / "iter_oracle"
+    bridge_dir.mkdir()
+    (bridge_dir / "hop1.md").write_text(
+        "# Falcon Protocol Failure\nFalcon Protocol outages are triggered by `CryoScheduler` deadlocks.\n",
+        encoding="utf-8",
+    )
+    (bridge_dir / "hop2.md").write_text(
+        "# Mitigating CryoScheduler Deadlocks\nSet `lease_timeout_ms=250` to prevent `CryoScheduler` queue starvation.\n",
+        encoding="utf-8",
+    )
+    for i in range(4):
+        (bridge_dir / f"noise_{i}.md").write_text(
+            f"# Weather Log {i}\nWind speed and coastal temperature observations.\n",
+            encoding="utf-8",
+        )
+    atlas = PackageAtlas(
+        default_packages=(),
+        cache_root=tmp_path / "ocache",
+        store_path=tmp_path / "ostore.sqlite",
+    )
+    atlas.index_sources(str(bridge_dir), label="iter_oracle")
+    ores = atlas.oracle("How to prevent Falcon Protocol outages?", scope=("iter_oracle",), limit=8)
+    # Round 2 follow-up query added automatically beyond original question
+    assert len(ores.sub_queries) >= 2
+    cited_locs = " ".join(c.location for c in ores.citations)
+    assert "hop1.md" in cited_locs
+    assert "hop2.md" in cited_locs

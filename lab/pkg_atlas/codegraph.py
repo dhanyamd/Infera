@@ -21,6 +21,7 @@ from pathlib import Path
 from typing import Iterable, Literal, Sequence
 
 import numpy as np
+from scipy import sparse
 
 from lab.pkg_atlas.models import (
     CallersResult,
@@ -138,118 +139,185 @@ def _parse_import_bindings(
     src_bytes: bytes,
     node: object,
 ) -> tuple[list[tuple[str, str]], dict[str, tuple[str, str]], dict[str, str]]:
-    """Parse an import statement into (raw_imports, symbol_aliases, module_aliases).
+    """Pure tree-sitter AST import parser across Python, JS/TS, Rust, Go, and Java (zero regexes).
 
     Returns:
       - ``raw_imports``: list of ``(dst_name, dst_qualifier)`` pairs
       - ``symbol_aliases``: ``local_name -> (module_qualifier, orig_symbol_name)``
       - ``module_aliases``: ``local_mod_alias -> module_qualifier``
     """
-    text = " ".join(_node_text(src_bytes, node).split())
     raw_imports: list[tuple[str, str]] = []
     sym_aliases: dict[str, tuple[str, str]] = {}
     mod_aliases: dict[str, str] = {}
+    ntype: str = node.type  # type: ignore[attr-defined]
+    children: list[object] = list(node.children)  # type: ignore[attr-defined]
 
-    # Python: from pkg.submod import Foo as Bar, baz
-    m_from = re.match(r"^from\s+([.a-zA-Z0-9_]+)\s+import\s+(.+)$", text)
-    if m_from:
-        mod_path = m_from.group(1).lstrip(".")
+    # 1. Python: `from pkg.sub import (Foo as F, bar)`
+    if ntype == "import_from_statement":
+        mod_node = node.child_by_field_name("module_name")  # type: ignore[attr-defined]
+        mod_path = _node_text(src_bytes, mod_node).strip().lstrip(".") if mod_node is not None else ""
+        if mod_path:
+            raw_imports.append((mod_path.split(".")[-1], mod_path))
+        saw_import_kw = False
+        for ch in children:
+            ct: str = ch.type  # type: ignore[attr-defined]
+            if ct == "import":
+                saw_import_kw = True
+                continue
+            if not saw_import_kw:
+                continue
+            if ct == "aliased_import":
+                nm_n = ch.child_by_field_name("name")  # type: ignore[attr-defined]
+                al_n = ch.child_by_field_name("alias")  # type: ignore[attr-defined]
+                orig = _node_text(src_bytes, nm_n).strip() if nm_n is not None else ""
+                alias = _node_text(src_bytes, al_n).strip() if al_n is not None else orig
+                if orig:
+                    raw_imports.append((orig, mod_path))
+                    sym_aliases[alias] = (mod_path, orig)
+            elif ct in ("dotted_name", "identifier"):
+                orig = _node_text(src_bytes, ch).strip()
+                if orig:
+                    raw_imports.append((orig, mod_path))
+                    sym_aliases[orig] = (mod_path, orig)
+        return raw_imports, sym_aliases, mod_aliases
+
+    # 2. JS/TS `import_statement` (has `source` string node) vs Python `import_statement`
+    if ntype == "import_statement":
+        src_node = node.child_by_field_name("source")  # type: ignore[attr-defined]
+        if src_node is not None:
+            # JavaScript / TypeScript: import Default, { a as b }, * as ns from "./auth/jwt"
+            mod_raw = _node_text(src_bytes, src_node).strip().strip("\"'")
+            mod_path = mod_raw.lstrip("./").replace("/", ".")
+            for ch in children:
+                if ch.type == "import_clause":  # type: ignore[attr-defined]
+                    for cl in ch.children:  # type: ignore[attr-defined]
+                        clt: str = cl.type  # type: ignore[attr-defined]
+                        if clt == "identifier":
+                            nm = _node_text(src_bytes, cl).strip()
+                            if nm:
+                                raw_imports.append((nm, mod_path))
+                                sym_aliases[nm] = (mod_path, nm)
+                                mod_aliases[nm] = mod_path
+                        elif clt == "namespace_import":
+                            for sub in cl.children:  # type: ignore[attr-defined]
+                                if sub.type == "identifier":  # type: ignore[attr-defined]
+                                    ns = _node_text(src_bytes, sub).strip()
+                                    if ns:
+                                        raw_imports.append((ns, mod_path))
+                                        mod_aliases[ns] = mod_path
+                        elif clt == "named_imports":
+                            for spec in cl.children:  # type: ignore[attr-defined]
+                                if spec.type == "import_specifier":  # type: ignore[attr-defined]
+                                    nm_n = spec.child_by_field_name("name")  # type: ignore[attr-defined]
+                                    al_n = spec.child_by_field_name("alias")  # type: ignore[attr-defined]
+                                    orig = _node_text(src_bytes, nm_n).strip() if nm_n is not None else ""
+                                    alias = _node_text(src_bytes, al_n).strip() if al_n is not None else orig
+                                    if orig:
+                                        raw_imports.append((orig, mod_path))
+                                        sym_aliases[alias] = (mod_path, orig)
+            return raw_imports, sym_aliases, mod_aliases
+
+        # Python: `import pkg.auth as a, billing`
+        for ch in children:
+            ct = ch.type  # type: ignore[attr-defined]
+            if ct == "aliased_import":
+                nm_n = ch.child_by_field_name("name")  # type: ignore[attr-defined]
+                al_n = ch.child_by_field_name("alias")  # type: ignore[attr-defined]
+                mod_path = _node_text(src_bytes, nm_n).strip() if nm_n is not None else ""
+                alias = _node_text(src_bytes, al_n).strip() if al_n is not None else ""
+                if mod_path:
+                    raw_imports.append((mod_path.split(".")[-1], mod_path))
+                    mod_aliases[alias or mod_path.split(".")[-1]] = mod_path
+                    mod_aliases[mod_path] = mod_path
+            elif ct in ("dotted_name", "identifier"):
+                mod_path = _node_text(src_bytes, ch).strip()
+                if mod_path:
+                    tail = mod_path.split(".")[-1]
+                    raw_imports.append((tail, mod_path))
+                    mod_aliases[tail] = mod_path
+                    mod_aliases[mod_path] = mod_path
+        return raw_imports, sym_aliases, mod_aliases
+
+    # 3. Rust: `use crate::auth::{verify, sign as s};` / `use std::collections::HashMap;`
+    if ntype == "use_declaration":
+        def _walk_rust_use(u_node: object, prefix: list[str]) -> None:
+            ut: str = u_node.type  # type: ignore[attr-defined]
+            if ut == "scoped_use_list":
+                path_n = u_node.child_by_field_name("path")  # type: ignore[attr-defined]
+                list_n = u_node.child_by_field_name("list")  # type: ignore[attr-defined]
+                extra = (
+                    [p for p in _node_text(src_bytes, path_n).split("::") if p and p not in {"crate", "self", "super"}]
+                    if path_n is not None
+                    else []
+                )
+                if list_n is not None:
+                    for item in list_n.children:  # type: ignore[attr-defined]
+                        _walk_rust_use(item, prefix + extra)
+            elif ut == "use_as_clause":
+                path_n = u_node.child_by_field_name("path")  # type: ignore[attr-defined]
+                al_n = u_node.child_by_field_name("alias")  # type: ignore[attr-defined]
+                parts = prefix + (
+                    [p for p in _node_text(src_bytes, path_n).split("::") if p and p not in {"crate", "self", "super"}]
+                    if path_n is not None
+                    else []
+                )
+                alias = _node_text(src_bytes, al_n).strip() if al_n is not None else ""
+                if parts:
+                    orig = parts[-1]
+                    mod_p = ".".join(parts[:-1])
+                    raw_imports.append((orig, mod_p))
+                    sym_aliases[alias or orig] = (mod_p, orig)
+            elif ut in ("scoped_identifier", "identifier"):
+                parts = prefix + [
+                    p for p in _node_text(src_bytes, u_node).split("::") if p and p not in {"crate", "self", "super"}
+                ]
+                if parts:
+                    orig = parts[-1]
+                    mod_p = ".".join(parts[:-1])
+                    raw_imports.append((orig, mod_p))
+                    sym_aliases[orig] = (mod_p, orig)
+                    mod_aliases[orig] = ".".join(parts)
+
+        arg = node.child_by_field_name("argument")  # type: ignore[attr-defined]
+        if arg is not None:
+            _walk_rust_use(arg, [])
+        else:
+            for ch in children:
+                if ch.type not in ("use", "visibility_modifier", ";"):  # type: ignore[attr-defined]
+                    _walk_rust_use(ch, [])
+        return raw_imports, sym_aliases, mod_aliases
+
+    # 4. Go: `import_spec` (`auth "github.com/acme/svc/auth"` or `"net/http"`)
+    if ntype == "import_spec":
+        name_n = node.child_by_field_name("name")  # type: ignore[attr-defined]
+        path_n = node.child_by_field_name("path")  # type: ignore[attr-defined]
+        raw_p = _node_text(src_bytes, path_n).strip().strip('"`') if path_n is not None else ""
+        mod_path = raw_p.strip("/").replace("/", ".")
         mod_tail = mod_path.split(".")[-1] if mod_path else ""
+        alias = _node_text(src_bytes, name_n).strip() if name_n is not None else mod_tail
         if mod_tail:
             raw_imports.append((mod_tail, mod_path))
-        body = m_from.group(2).replace("(", "").replace(")", "")
-        for part in body.split(","):
-            piece = part.strip()
-            if not piece or piece == "*":
-                continue
-            if " as " in piece:
-                orig, alias = [x.strip() for x in piece.split(" as ", 1)]
-            else:
-                orig = alias = piece
-            if re.match(r"^[a-zA-Z_][a-zA-Z0-9_]*$", orig):
-                raw_imports.append((orig, mod_path))
-                sym_aliases[alias] = (mod_path, orig)
-        return raw_imports, sym_aliases, mod_aliases
-
-    # Java: `import [static] com.acme.auth.TokenVerifier;` (check before Python `import` due to trailing `;`)
-    m_java = re.match(r"^import\s+(static\s+)?([a-zA-Z_][a-zA-Z0-9_.*]+)\s*;$", text)
-    if m_java:
-        is_static = bool(m_java.group(1))
-        dotted = m_java.group(2).rstrip(".*")
-        parts = dotted.split(".")
-        if len(parts) >= 2:
-            orig = parts[-1]
-            mod_path = ".".join(parts[:-1])
-            raw_imports.append((orig, mod_path))
-            if is_static:
-                sym_aliases[orig] = (mod_path, orig)
-            else:
-                sym_aliases[orig] = (mod_path, orig)
-                mod_aliases[orig] = dotted
-        return raw_imports, sym_aliases, mod_aliases
-
-    # Python: import pkg.auth as a, billing
-    m_imp = re.match(r"^import\s+(.+)$", text)
-    if m_imp and "from " not in text and not text.endswith(";"):
-        for part in m_imp.group(1).split(","):
-            piece = part.strip()
-            if " as " in piece:
-                mod_path, alias = [x.strip() for x in piece.split(" as ", 1)]
-            else:
-                mod_path = piece
-                alias = mod_path.split(".")[-1]
-            if mod_path and re.match(r"^[a-zA-Z_][a-zA-Z0-9_.]*$", mod_path):
-                mod_tail = mod_path.split(".")[-1]
-                raw_imports.append((mod_tail, mod_path))
+            if alias and alias not in (".", "_"):
                 mod_aliases[alias] = mod_path
-                mod_aliases[mod_path] = mod_path
         return raw_imports, sym_aliases, mod_aliases
 
-    # JS/TS: import { foo as bar, baz } from "./auth"
-    m_js = re.match(r"^import\s+\{([^}]+)\}\s+from\s+['\"]([^'\"]+)['\"]", text)
-    if m_js:
-        mod_path = m_js.group(2).lstrip("./").replace("/", ".")
-        for part in m_js.group(1).split(","):
-            piece = part.strip()
-            if not piece:
-                continue
-            if " as " in piece:
-                orig, alias = [x.strip() for x in piece.split(" as ", 1)]
-            else:
-                orig = alias = piece
-            if re.match(r"^[a-zA-Z_][a-zA-Z0-9_]*$", orig):
-                raw_imports.append((orig, mod_path))
-                sym_aliases[alias] = (mod_path, orig)
+    # 5. Java `import_declaration` (note: Go also uses `import_declaration` wrapping `import_spec` children)
+    if ntype == "import_declaration":
+        is_static = any(ch.type == "static" for ch in children)  # type: ignore[attr-defined]
+        for ch in children:
+            if ch.type in ("scoped_identifier", "identifier"):  # type: ignore[attr-defined]
+                dotted = _node_text(src_bytes, ch).strip()
+                parts = [p for p in dotted.split(".") if p and p != "*"]
+                if len(parts) >= 2:
+                    orig = parts[-1]
+                    mod_path = ".".join(parts[:-1])
+                    raw_imports.append((orig, mod_path))
+                    sym_aliases[orig] = (mod_path, orig)
+                    if not is_static:
+                        mod_aliases[orig] = dotted
         return raw_imports, sym_aliases, mod_aliases
 
-    # Rust: use crate::auth::verify;
-    m_rs = re.match(r"^(?:pub\s+)?use\s+([a-zA-Z0-9_:]+)(?:\s+as\s+([a-zA-Z_][a-zA-Z0-9_]*))?\s*;", text)
-    if m_rs:
-        parts = [p for p in m_rs.group(1).split("::") if p and p not in {"crate", "self", "super"}]
-        if parts:
-            orig = parts[-1]
-            alias = m_rs.group(2) or orig
-            mod_path = ".".join(parts[:-1])
-            raw_imports.append((orig, mod_path))
-            sym_aliases[alias] = (mod_path, orig)
-        return raw_imports, sym_aliases, mod_aliases
-
-    # Go: import_spec like `auth "github.com/org/proj/auth"` or `"net/http"`
-    m_go = re.match(r'^(?:([a-zA-Z_][a-zA-Z0-9_]*)\s+)?"([^"]+)"$', text)
-    if m_go:
-        mod_path = m_go.group(2).strip("/").replace("/", ".")
-        mod_tail = mod_path.split(".")[-1] if mod_path else ""
-        alias = m_go.group(1) or mod_tail
-        if mod_tail:
-            raw_imports.append((mod_tail, mod_path))
-            mod_aliases[alias] = mod_path
-        return raw_imports, sym_aliases, mod_aliases
-
-    # Generic fallback
-    for tok in re.findall(r"[a-zA-Z_][a-zA-Z0-9_]{1,}", text):
-        if tok not in {"import", "from", "as", "use", "pub", "crate", "super", "self", "default"}:
-            raw_imports.append((tok, ""))
-    return raw_imports[:12], sym_aliases, mod_aliases
+    return raw_imports, sym_aliases, mod_aliases
 
 
 def _extract_call_expr(src_bytes: bytes, node: object) -> tuple[str, str]:
@@ -380,17 +448,25 @@ def analyze_file_ast(
                                 dst_name=orig, dst_qualifier=qual_mod or (file_mod if conf == "same_file" else ""),
                                 edge_kind="inherits", lineno=start_ln, confidence=conf,
                             ))
-                span = end_ln - start_ln + 1
+                # Attach contiguous leading doc comments / decorators / attributes immediately above the def
+                chunk_start = start_ln
+                while chunk_start > 1:
+                    prev_s = lines[chunk_start - 2].strip()
+                    if prev_s.startswith(("//", "#", "/*", "*", "*/", "@", "#[", '"""', "'''")):
+                        chunk_start -= 1
+                    else:
+                        break
+                span = end_ln - chunk_start + 1
                 if span <= 140 or not scope_stack:
-                    slice_end = min(end_ln, start_ln + 139) if span > 140 else end_ln
-                    body = "\n".join(lines[start_ln - 1 : slice_end]).strip()
+                    slice_end = min(end_ln, chunk_start + 139) if span > 140 else end_ln
+                    body = "\n".join(lines[chunk_start - 1 : slice_end]).strip()
                     if body:
                         chunks.append(DocChunk(
                             source=source,
                             rel_path=rel_path,
                             abs_path=abs_path,
                             title=f"{kind} {qual}",
-                            start_line=start_ln,
+                            start_line=chunk_start,
                             end_line=slice_end,
                             text=body[:4500],
                         ))
@@ -881,27 +957,39 @@ class CodeGraphStore:
                     pers[i] = 12.0
         pers /= pers.sum()
 
-        # Power iteration Personalized PageRank (damping = 0.85, early convergence exit)
+        # Vectorized CSR sparse Personalized PageRank (Aider repomap formulation, damping = 0.85)
+        rows_i: list[int] = []
+        cols_i: list[int] = []
+        vals_f: list[float] = []
+        for u, nbrs in adj.items():
+            for v, w in nbrs.items():
+                rows_i.append(u)
+                cols_i.append(v)
+                vals_f.append(w)
+
         rank = pers.copy()
         damping = 0.85
-        for _ in range(30):
-            new_rank = (1.0 - damping) * pers
-            dangling = 0.0
-            for u in range(n):
-                nbrs = adj.get(u)
-                if not nbrs:
-                    dangling += rank[u]
-                    continue
-                out_sum = sum(nbrs.values())
-                scale = damping * rank[u] / out_sum
-                for v, w in nbrs.items():
-                    new_rank[v] += scale * w
-            if dangling > 0.0:
-                new_rank += damping * dangling * pers
-            delta = float(np.abs(new_rank - rank).sum())
-            rank = new_rank
-            if delta < 1e-6:
-                break
+        if rows_i:
+            mat = sparse.coo_matrix(
+                (np.asarray(vals_f, dtype=np.float64), (np.asarray(rows_i, dtype=np.int32), np.asarray(cols_i, dtype=np.int32))),
+                shape=(n, n),
+            ).tocsr()
+            out_deg = np.asarray(mat.sum(axis=1)).ravel()
+            dangling_mask = out_deg <= 0.0
+            inv_deg = np.where(dangling_mask, 0.0, 1.0 / np.maximum(out_deg, 1e-15))
+            trans_t = (mat.T.multiply(inv_deg)).tocsr()
+            teleport = (1.0 - damping) * pers
+            has_dangling = bool(dangling_mask.any())
+            for _ in range(40):
+                new_rank = teleport + damping * (trans_t @ rank)
+                if has_dangling:
+                    dang = float(rank[dangling_mask].sum())
+                    if dang > 0.0:
+                        new_rank += damping * dang * pers
+                delta = float(np.abs(new_rank - rank).sum())
+                rank = new_rank
+                if delta < 1e-6:
+                    break
 
         order = np.argsort(rank)[::-1]
         char_budget = max(400, token_budget * 4)

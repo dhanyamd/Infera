@@ -1,16 +1,21 @@
-"""Multi-hop deep research (``Oracle``) over code, call-graph, hybrid docs, HippoRAG-2, memory, and web.
+"""Iterative Multi-Hop Agentic Research (``Oracle``) over code, call-graph, hybrid docs, HippoRAG-2, memory, and web.
 
-Decomposes a complex engineering or research question into focused sub-queries,
-retrieves evidence across all local indexes + HippoRAG-2 associative PPR + code
-dependency graph + persistent cross-agent memory + optional live web search
-(``EXA_API_KEY``, ``TAVILY_API_KEY``, or built-in ``wesearch``), balances citations
-across evidence origins using rank-calibrated interleaving (never letting raw score
-scale differences evict graph/web/memory evidence), and optionally synthesizes a
-cited answer via any configured LLM provider (``lab.pkg_atlas.llm``).
+Combines:
+1. **LLM-backed query decomposition** (when any LLM provider is configured via ``lab.pkg_atlas.llm``,
+   with zero-hardcoding structural fallback offline).
+2. **Round 1 multi-channel fan-out**: Python AST symbols + Hybrid Neural/BM25/Cross-Encoder Docs +
+   HippoRAG-2 Recognition Memory Dual-Node PPR + Tree-Sitter CodeGraph + Cross-Agent Memory + Web.
+3. **Round 2 iterative evidence-chained hop (IRCoT style)**: extracts newly discovered bridge
+   concepts and downstream callees from Round 1's top evidence (via LLM follow-up planning when
+   configured, or corpus-statistical bridge extraction + graph expansion offline) and executes a
+   targeted second retrieval hop to close multi-hop gaps.
+4. **Neural cross-encoder verification + balanced per-origin citation selection** so every evidence
+   channel stays represented and grounded synthesis cites exact line-level provenance.
 """
 
 from __future__ import annotations
 
+import json
 import os
 import re
 from collections import defaultdict
@@ -18,9 +23,10 @@ from typing import TYPE_CHECKING, Sequence
 
 import httpx2
 
-from lab.pkg_atlas.llm import call_llm
+from lab.pkg_atlas.hippograph import StatisticalPhraseExtractor
+from lab.pkg_atlas.llm import active_llm_provider, call_llm
 from lab.pkg_atlas.models import OracleCitation, OracleResult
-from lab.pkg_atlas.vectors import split_code_tokens
+from lab.pkg_atlas.vectors import LexicalProximityReranker, split_code_tokens
 
 if TYPE_CHECKING:
     from lab.pkg_atlas.indexer import PackageAtlas
@@ -55,6 +61,107 @@ def decompose_question(question: str) -> tuple[list[str], list[str]]:
             sub_queries.append(distilled)
 
     return sub_queries[:4], symbols[:6]
+
+
+def _plan_sub_queries(question: str) -> tuple[list[str], list[str]]:
+    """Use configured LLM for multi-hop decomposition when available, else structural fallback."""
+    base_sq, base_syms = decompose_question(question)
+    if not active_llm_provider() or len(question.strip()) < 16:
+        return base_sq, base_syms
+    prompt = (
+        "Decompose this technical/research question into 2 to 4 focused search sub-queries "
+        "and up to 6 key code/domain symbol names. Return ONLY JSON: "
+        '{"sub_queries": ["..."], "symbols": ["..."]}.\n\n'
+        f"Question: {question}"
+    )
+    raw, err = call_llm(prompt, json_mode=True, timeout=15.0)
+    if err or not raw:
+        return base_sq, base_syms
+    try:
+        cleaned = raw.strip()
+        if cleaned.startswith("```"):
+            lines = cleaned.splitlines()
+            cleaned = "\n".join(lines[1:-1]).strip() if len(lines) >= 2 else cleaned
+        parsed = json.loads(cleaned)
+        sqs = [question.strip()]
+        for q in parsed.get("sub_queries") or []:
+            qs = str(q).strip()
+            if qs and qs not in sqs:
+                sqs.append(qs)
+        syms = list(base_syms)
+        for s in parsed.get("symbols") or []:
+            ss = str(s).strip()
+            if ss and ss not in syms:
+                syms.append(ss)
+        return sqs[:4], syms[:6]
+    except Exception:
+        return base_sq, base_syms
+
+
+def _derive_hop2_followup(
+    question: str,
+    round1_citations: Sequence[OracleCitation],
+    already_queried: set[str],
+) -> tuple[str, list[str]]:
+    """Derive a targeted Round 2 follow-up query and newly discovered bridge symbols from Round 1 evidence."""
+    doc_snippets = [
+        (c.location, c.snippet)
+        for c in round1_citations
+        if c.origin in ("hybrid_doc", "hippo_ppr")
+    ][:4]
+    if not doc_snippets:
+        return "", []
+
+    # Path A: LLM-guided iterative follow-up query (IRCoT style) when an LLM provider is configured
+    if active_llm_provider():
+        ev_block = "\n---\n".join(f"{loc}:\n{snip[:400]}" for loc, snip in doc_snippets)
+        prompt = (
+            "Given the original question and Round 1 retrieved snippets, identify any missing "
+            "2nd-hop bridge entity/mechanism/symbol needed to fully answer the question and emit "
+            'ONE concise follow-up search query as JSON: {"followup_query": "...", "bridge_symbols": ["..."]}. '
+            'Return {"followup_query": "", "bridge_symbols": []} if Round 1 already covers everything.\n\n'
+            f"Question: {question}\n\nRound 1 Evidence:\n{ev_block}"
+        )
+        raw, err = call_llm(prompt, json_mode=True, timeout=15.0)
+        if not err and raw:
+            try:
+                cleaned = raw.strip()
+                if cleaned.startswith("```"):
+                    lines = cleaned.splitlines()
+                    cleaned = "\n".join(lines[1:-1]).strip() if len(lines) >= 2 else cleaned
+                parsed = json.loads(cleaned)
+                fq = str(parsed.get("followup_query") or "").strip()
+                bsyms = [str(s).strip() for s in (parsed.get("bridge_symbols") or []) if str(s).strip()]
+                if fq and fq.lower() not in already_queried:
+                    return fq, bsyms[:4]
+            except Exception:
+                pass
+
+    # Path B: Zero-LLM statistical bridge extraction from Round 1 top passages
+    q_low = question.lower()
+    q_toks = set(split_code_tokens(question))
+    extracted = StatisticalPhraseExtractor().extract_batch(doc_snippets, max_phrases=8)
+    bridges: list[str] = []
+    for phrases, _ in extracted:
+        for ph in phrases:
+            low = ph.lower()
+            if low in q_low or low in q_toks:
+                continue
+            if all(t in q_toks for t in split_code_tokens(ph)):
+                continue
+            if ph not in bridges:
+                bridges.append(ph)
+            if len(bridges) >= 4:
+                break
+        if len(bridges) >= 4:
+            break
+
+    if not bridges:
+        return "", []
+    followup = " ".join(bridges[:3])
+    if followup.lower() in already_queried:
+        return "", []
+    return followup, [b for b in bridges if " " not in b][:3]
 
 
 def _web_search_fallback(query: str, *, limit: int = 5) -> tuple[str, list[OracleCitation], str]:
@@ -135,12 +242,7 @@ def _web_search_fallback(query: str, *, limit: int = 5) -> tuple[str, list[Oracl
 
 
 def _balance_citations_by_origin(citations: Sequence[OracleCitation], limit: int) -> list[OracleCitation]:
-    """Select up to ``limit`` citations via round-robin across evidence origins.
-
-    Each origin uses its own incompatible scoring scale (AST symbols ~10-100, PPR ~5-40,
-    hybrid docs ~1-10, code graph = 1.0, web = 0.75). Sorting within each origin and
-    interleaving round-robin ensures every evidence channel with hits stays represented.
-    """
+    """Select up to ``limit`` citations via round-robin across evidence origins."""
     if not citations:
         return []
     buckets: dict[str, list[OracleCitation]] = defaultdict(list)
@@ -169,6 +271,29 @@ def _balance_citations_by_origin(citations: Sequence[OracleCitation], limit: int
     return selected
 
 
+def _verify_text_citations_with_reranker(
+    atlas: PackageAtlas,
+    question: str,
+    citations: list[OracleCitation],
+) -> None:
+    """Re-score doc/web citations in-place using the active neural cross-encoder."""
+    reranker = atlas.sources._store._reranker
+    if isinstance(reranker, LexicalProximityReranker):
+        return
+    text_indices = [i for i, c in enumerate(citations) if c.origin in ("hybrid_doc", "web")]
+    if len(text_indices) < 2:
+        return
+    try:
+        docs = [f"{citations[i].location}\n{citations[i].snippet[:800]}" for i in text_indices]
+        scored = reranker.rerank(question, docs, top_k=len(docs))
+        for local_i, ce_score in scored:
+            if 0 <= local_i < len(text_indices):
+                c = citations[text_indices[local_i]]
+                c.score = round(ce_score * 10.0 + c.score * 0.15, 4)
+    except Exception:
+        pass
+
+
 def _synthesize_grounded(question: str, citations: Sequence[OracleCitation]) -> tuple[str, str]:
     """Optional grounded synthesis via any configured LLM provider (``lab.pkg_atlas.llm``)."""
     evidence = "\n\n".join(
@@ -194,18 +319,18 @@ def run_oracle(
     synthesize: bool = False,
     limit: int = 12,
 ) -> OracleResult:
-    """Execute multi-hop grounded retrieval across AST, Hybrid Docs, HippoRAG-2, CodeGraph, Memory, and Web."""
+    """Execute iterative multi-hop grounded retrieval across AST, Hybrid Docs, HippoRAG-2, CodeGraph, Memory, and Web."""
     errors: dict[str, str] = {}
     if sources:
         ing = atlas.index_sources(sources)
         errors.update(ing.errors)
 
-    sub_queries, seed_symbols = decompose_question(question)
+    sub_queries, seed_symbols = _plan_sub_queries(question)
     citations: list[OracleCitation] = []
     seen_loc: set[str] = set()
     related_symbols: list[str] = list(seed_symbols)
 
-    # Hop 1: Live Python AST symbol hits
+    # Round 1A: Live Python AST symbol hits
     sym_idx = 0
     for sq in sub_queries[:2]:
         sres = atlas.search(query=sq, include_baselines=True, limit=5)
@@ -226,7 +351,7 @@ def run_oracle(
                 snippet=f"{h.kind} {h.qualname}{h.signature} — {h.summary}".strip(),
             ))
 
-    # Hop 2: Hybrid (BM25 + Dense Vector + RRF + Cross-Encoder Rerank)
+    # Round 1B: Hybrid (BM25 + Dense Neural Vector + RRF + Cross-Encoder Rerank)
     doc_idx = 0
     for sq in sub_queries:
         dres = atlas.search_docs(query=sq, mode="hybrid", limit=max(5, limit // 2), scope=scope)
@@ -249,7 +374,7 @@ def run_oracle(
                 if tail and tail not in related_symbols and len(related_symbols) < 10:
                     related_symbols.append(tail)
 
-    # Hop 2b: HippoRAG 2 Dual-Node Associative PPR (multi-hop bridges with zero lexical overlap)
+    # Round 1C: HippoRAG 2 Recognition Memory + Dual-Node Associative PPR
     hippo_res = atlas.search_docs(query=question, mode="hippo", limit=max(4, limit // 2), scope=scope)
     hippo_idx = 0
     for h in hippo_res.hits:
@@ -267,9 +392,33 @@ def run_oracle(
             snippet=f"{h.title}\n{h.snippet}".strip(),
         ))
 
-    # Hop 3: Code Dependency Graph expansion
+    # Round 2 (Iterative Agentic Evidence-Chained Hop): follow newly discovered bridges from Round 1
+    already_q = {sq.lower() for sq in sub_queries}
+    followup_q, bridge_syms = _derive_hop2_followup(question, citations, already_q)
+    for bs in bridge_syms:
+        if bs not in related_symbols and len(related_symbols) < 12:
+            related_symbols.append(bs)
+    if followup_q:
+        sub_queries.append(followup_q)
+        hop2_docs = atlas.search_docs(query=followup_q, mode="hybrid", limit=4, scope=scope)
+        for h in hop2_docs.hits:
+            loc = f"{h.source}:{h.rel_path}:L{h.start_line}-L{h.end_line}"
+            if loc in seen_loc:
+                continue
+            seen_loc.add(loc)
+            doc_idx += 1
+            citations.append(OracleCitation(
+                cite_id=f"C{doc_idx}",
+                origin="hybrid_doc",
+                source=h.source,
+                location=f"{h.rel_path}:L{h.start_line}-L{h.end_line}",
+                score=h.score,
+                snippet=f"{h.title}\n{h.snippet}".strip(),
+            ))
+
+    # Round 3: Code Dependency Graph expansion (including bridge symbols discovered in Rounds 1-2)
     graph_idx = 0
-    for sym in related_symbols[:4]:
+    for sym in related_symbols[:5]:
         cres = atlas.find_callers(sym, scope=scope, limit=6)
         if cres.callers or cres.callees:
             loc = f"graph:{sym}"
@@ -288,7 +437,7 @@ def run_oracle(
                 snippet=f"callers=[{caller_preview or 'none'}] | callees=[{callee_preview or 'none'}]",
             ))
 
-    # Hop 4: Persistent Cross-Agent Memory hits
+    # Round 4: Persistent Cross-Agent Memory hits
     mres = atlas.memory.search_memories(query=question, project=project, limit=5)
     for idx, entry in enumerate(mres.entries, start=1):
         citations.append(OracleCitation(
@@ -300,7 +449,7 @@ def run_oracle(
             snippet=entry.content[:500],
         ))
 
-    # Hop 5: Optional Live Web Fallback
+    # Round 5: Optional Live Web Fallback
     web_provider = ""
     if include_web:
         web_provider, web_cites, web_err = _web_search_fallback(question, limit=4)
@@ -308,7 +457,8 @@ def run_oracle(
             errors["web"] = web_err
         citations.extend(web_cites)
 
-    # Balanced per-origin rank-interleaved selection (prevents high-scale origins from evicting graph/web/memory)
+    # Final neural cross-encoder verification + balanced per-origin selection
+    _verify_text_citations_with_reranker(atlas, question, citations)
     top_cites = _balance_citations_by_origin(citations, max(limit, 8))
 
     synthesis = ""

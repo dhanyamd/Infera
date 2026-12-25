@@ -1,23 +1,28 @@
-"""HippoRAG 2 (ICML 2025) Dual-Node Associative Personalized PageRank engine for ``pkg-atlas``.
+"""HippoRAG 2 (ICML 2025) Dual-Node Associative Personalized PageRank + Recognition Memory engine.
 
-Faithfully implements the non-parametric associative memory mechanism from
+Faithfully implements the full non-parametric associative memory architecture from
 *From RAG to Memory: Non-Parametric Continual Learning for Large Language Models*
 (arXiv:2502.14802 / OSU-NLP-Group/HippoRAG) with **zero hardcoded stop-word lists
 or domain regexes**:
 
 1. **Quality-First Pluggable ``PhraseExtractor`` Protocol**:
-   - ``OpenIEExtractor`` (auto-selected whenever an LLM API key or ``PKG_ATLAS_LLM_CMD`` /
-     ``PKG_ATLAS_OPENIE_CMD`` is configured, or when ``PKG_ATLAS_OPENIE=1``): runs exact
-     HippoRAG 2 LLM OpenIE ``(subject, predicate, object)`` triple extraction.
-   - ``StatisticalPhraseExtractor`` (zero-LLM offline fallback): extracts Unicode
-     unigrams & bigrams ranked strictly by corpus-derived TF-IDF + automatic high-DF
-     hub suppression.
-2. **Dual-Node Graph** in SQLite uniting **Passage nodes** with **Phrase nodes**,
-   with per-chunk relation edges (``hg_chunk_edges`` — clean deletes/updates with zero
-   weight inflation on file edits) and incremental **Synonymy edges** (``cosine >= 0.80``).
-3. **Undirected Dual-Node Personalized PageRank** (``directed=False``, ``damping=0.5``,
-   phrase seeds damped by ``1 / doc_freq``, passage seeds scaled by
-   ``passage_node_weight = 0.05`` on min-max normalized dense similarity).
+   - ``OpenIEExtractor`` (auto-selected whenever an LLM API key or CLI command is
+     configured, or ``PKG_ATLAS_OPENIE=1``): extracts full ``(subject, predicate, object)``
+     triples stored with predicates in ``hg_chunk_edges``.
+   - ``StatisticalPhraseExtractor`` (zero-LLM offline fallback): Unicode unigrams &
+     bigrams ranked strictly by corpus-derived TF-IDF + automatic high-DF suppression.
+2. **Recognition Memory Fact/Phrase Filtering (HippoRAG 2 Section 3.3)**:
+   - Filters top-K candidate facts/phrases before seeding PPR using either **LLM
+     Recognition Memory** (when an LLM provider is configured, matching ``rerank_facts``)
+     or **Neural Cross-Encoder Recognition Memory** (``Voyage`` / ``Cohere`` / ``Jina`` /
+     local PyTorch ``cross-encoder/ms-marco-MiniLM-L-6-v2`` on MPS/CUDA/CPU) so
+     irrelevant lexical hubs are pruned before graph propagation.
+   - If Recognition Memory approves no facts, cleanly falls back to passage-seeded PPR.
+3. **Vectorized ``scipy.sparse`` Dual-Node Undirected Personalized PageRank**:
+   - Passage + Phrase dual-node undirected graph with synonymy edges (``cosine >= 0.80``),
+     ``damping = 0.5``, phrase seeds damped by ``1 / doc_freq``, passage seeds scaled by
+     ``passage_node_weight = 0.05`` on min-max normalized dense similarity, solved via
+     vectorized CSR matrix-vector multiplication (``P_T @ p``).
 """
 
 from __future__ import annotations
@@ -33,13 +38,17 @@ from pathlib import Path
 from typing import Iterable, Protocol, Sequence
 
 import numpy as np
+from scipy import sparse
 
 from lab.pkg_atlas.llm import active_llm_provider, call_llm
 from lab.pkg_atlas.models import DocHit
 from lab.pkg_atlas.vectors import (
     EmbeddingProvider,
+    LexicalProximityReranker,
+    RerankerProvider,
     pack_vector,
     select_embedding_provider,
+    select_reranker_provider,
     unpack_vector,
 )
 
@@ -102,26 +111,40 @@ class StatisticalPhraseExtractor:
             if not cands:
                 results.append(([], []))
                 continue
-            scored: list[tuple[float, str]] = []
+            uni_scored: list[tuple[float, str]] = []
+            bi_scored: list[tuple[float, str]] = []
             for term, tf in cands.items():
                 doc_f = df[term]
                 if n_docs >= 4 and (doc_f / n_docs) > 0.65:
                     continue
                 idf = math.log((n_docs + 1.0) / (doc_f + 1.0)) + 1.0
-                len_factor = 1.0 + min(0.5, len(term) / 24.0)
-                scored.append((tf * idf * len_factor, term))
-            scored.sort(key=lambda x: (-x[0], x[1]))
-            phrases = [display_map[term] for _, term in scored[:max_phrases]]
-            results.append((phrases, []))
+                # Cross-document bridge bonus: terms appearing in 2..30% of docs actually link passages
+                bridge_boost = 1.35 if (n_docs >= 4 and 2 <= doc_f <= max(2, int(n_docs * 0.30))) else 1.0
+                score = tf * idf * bridge_boost * (1.0 + min(0.35, len(term) / 32.0))
+                if " " in term:
+                    bi_scored.append((score, term))
+                else:
+                    uni_scored.append((score, term))
+            uni_scored.sort(key=lambda x: (-x[0], x[1]))
+            bi_scored.sort(key=lambda x: (-x[0], x[1]))
+            # Interleave top unigrams and bigrams so long bigrams never starve rare single-token bridge entities
+            half = max(1, max_phrases // 2)
+            merged: list[str] = []
+            u_list = [display_map[t] for _, t in uni_scored[: max_phrases]]
+            b_list = [display_map[t] for _, t in bi_scored[: half]]
+            for i in range(max(len(u_list), len(b_list))):
+                if i < len(u_list):
+                    merged.append(u_list[i])
+                if i < len(b_list):
+                    merged.append(b_list[i])
+                if len(merged) >= max_phrases:
+                    break
+            results.append((merged[:max_phrases], []))
         return results
 
 
 class OpenIEExtractor:
-    """Faithful HippoRAG 2 LLM OpenIE ``(subject, predicate, object)`` triple extractor.
-
-    Uses ``lab.pkg_atlas.llm.call_llm`` (OpenAI, Anthropic, Gemini, OpenRouter, or custom CLI
-    via ``PKG_ATLAS_OPENIE_CMD`` / ``PKG_ATLAS_LLM_CMD``) with statistical fallback on failure.
-    """
+    """Faithful HippoRAG 2 LLM OpenIE ``(subject, predicate, object)`` triple extractor."""
 
     def __init__(self, command: Sequence[str] | None = None) -> None:
         self._command = tuple(command) if command else None
@@ -200,14 +223,55 @@ def _min_max_normalize(arr: np.ndarray) -> np.ndarray:
     return (arr - lo) / (hi - lo)
 
 
+def _solve_sparse_ppr(
+    n_total: int,
+    rows: list[int],
+    cols: list[int],
+    weights: list[float],
+    reset: np.ndarray,
+    *,
+    damping: float = 0.5,
+    max_iter: int = 40,
+    tol: float = 1e-6,
+) -> np.ndarray:
+    """Vectorized CSR sparse Personalized PageRank power iteration."""
+    if not rows:
+        return reset.copy()
+    adj = sparse.coo_matrix(
+        (np.asarray(weights, dtype=np.float64), (np.asarray(rows, dtype=np.int32), np.asarray(cols, dtype=np.int32))),
+        shape=(n_total, n_total),
+    ).tocsr()
+    out_deg = np.asarray(adj.sum(axis=1)).ravel()
+    dangling_mask = out_deg <= 0.0
+    inv_deg = np.where(dangling_mask, 0.0, 1.0 / np.maximum(out_deg, 1e-15))
+    # Transition transpose P^T = A^T @ diag(1 / out_deg) so P^T @ p computes next rank in one SpMV
+    trans_t = (adj.T.multiply(inv_deg)).tocsr()
+
+    p = reset.copy()
+    teleport = (1.0 - damping) * reset
+    has_dangling = bool(dangling_mask.any())
+    for _ in range(max_iter):
+        new_p = teleport + damping * (trans_t @ p)
+        if has_dangling:
+            dang_mass = float(p[dangling_mask].sum())
+            if dang_mass > 0.0:
+                new_p += damping * dang_mass * reset
+        delta = float(np.abs(new_p - p).sum())
+        p = new_p
+        if delta < tol:
+            break
+    return p
+
+
 class HippoGraphStore:
-    """Persistent Dual-Node (Passage + Phrase) Associative PPR store in SQLite."""
+    """Persistent Dual-Node (Passage + Phrase) Associative PPR + Recognition Memory store in SQLite."""
 
     def __init__(
         self,
         db_path: Path,
         *,
         embedder: EmbeddingProvider | None = None,
+        reranker: RerankerProvider | None = None,
         extractor: PhraseExtractor | None = None,
         synonym_threshold: float = 0.80,
         damping: float = 0.5,
@@ -216,6 +280,7 @@ class HippoGraphStore:
         self._db_path = db_path
         self._lock = threading.RLock()
         self._embedder = embedder or select_embedding_provider()
+        self._reranker = reranker or select_reranker_provider()
         self._extractor = extractor or _select_phrase_extractor()
         self._synonym_threshold = synonym_threshold
         self._damping = damping
@@ -259,6 +324,7 @@ class HippoGraphStore:
                     p1 INTEGER NOT NULL,
                     p2 INTEGER NOT NULL,
                     edge_type TEXT NOT NULL,
+                    predicate TEXT NOT NULL DEFAULT '',
                     weight REAL NOT NULL,
                     PRIMARY KEY (chunk_id, p1, p2, edge_type)
                 );
@@ -276,6 +342,10 @@ class HippoGraphStore:
                 CREATE INDEX IF NOT EXISTS idx_hg_pe_p2 ON hg_phrase_edges(p2);
                 """
             )
+            # Safe migration for DBs created before `predicate` column existed
+            cols = {r["name"] for r in self._conn.execute("PRAGMA table_info(hg_chunk_edges)").fetchall()}
+            if "predicate" not in cols:
+                self._conn.execute("ALTER TABLE hg_chunk_edges ADD COLUMN predicate TEXT NOT NULL DEFAULT ''")
             self._conn.commit()
 
     def index_passages(
@@ -285,7 +355,7 @@ class HippoGraphStore:
         removed_paths: Iterable[str],
         inserted_passages: Sequence[tuple[int, str, str, str]],
     ) -> None:
-        """Incrementally update Passage <-> Phrase, per-chunk relation edges, and Synonymy edges."""
+        """Incrementally update Passage <-> Phrase, per-chunk relation triples, and Synonymy edges."""
         to_remove = set(removed_paths) | {rel for _, rel, _, _ in inserted_passages}
         extracted = (
             self._extractor.extract_batch(
@@ -362,28 +432,30 @@ class HippoGraphStore:
                             existing_map[k] = int(row["id"])
 
             pp_rows: list[tuple[int, str, str, int]] = []
-            ce_rows: list[tuple[int, str, str, int, int, str, float]] = []
+            ce_rows: list[tuple[int, str, str, int, int, str, str, float]] = []
             for cid, rel, phrases, triples in per_chunk:
                 pids = [existing_map[ph.lower()] for ph in phrases if ph.lower() in existing_map]
                 for pid in pids:
                     pp_rows.append((cid, source, rel, pid))
-                chunk_edges: dict[tuple[int, int, str], float] = defaultdict(float)
+                chunk_edges: dict[tuple[int, int, str], tuple[str, float]] = {}
                 if triples:
-                    for s, _, o in triples:
+                    for s, pred, o in triples:
                         ps = existing_map.get(s.lower())
                         po = existing_map.get(o.lower())
                         if ps and po and ps != po:
                             a, b = (ps, po) if ps < po else (po, ps)
-                            chunk_edges[(a, b, "openie")] += 1.5
+                            prev_pred, prev_w = chunk_edges.get((a, b, "openie"), (pred, 0.0))
+                            chunk_edges[(a, b, "openie")] = (prev_pred or pred, prev_w + 1.5)
                 else:
                     capped = pids[:10]
                     for i in range(len(capped)):
                         for j in range(i + 1, len(capped)):
                             a, b = (capped[i], capped[j]) if capped[i] < capped[j] else (capped[j], capped[i])
                             if a != b:
-                                chunk_edges[(a, b, "cooccur")] += 1.0
-                for (a, b, et), w in chunk_edges.items():
-                    ce_rows.append((cid, source, rel, a, b, et, float(w)))
+                                _, prev_w = chunk_edges.get((a, b, "cooccur"), ("", 0.0))
+                                chunk_edges[(a, b, "cooccur")] = ("", prev_w + 1.0)
+                for (a, b, et), (pred_s, w) in chunk_edges.items():
+                    ce_rows.append((cid, source, rel, a, b, et, pred_s, float(w)))
 
             if pp_rows:
                 self._conn.executemany(
@@ -392,8 +464,8 @@ class HippoGraphStore:
                 )
             if ce_rows:
                 self._conn.executemany(
-                    "INSERT OR REPLACE INTO hg_chunk_edges(chunk_id, source, rel_path, p1, p2, edge_type, weight) "
-                    "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                    "INSERT OR REPLACE INTO hg_chunk_edges(chunk_id, source, rel_path, p1, p2, edge_type, predicate, weight) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
                     ce_rows,
                 )
 
@@ -459,11 +531,76 @@ class HippoGraphStore:
                     if i < mat.shape[0]
                 ],
             )
-            # Refresh synonymy edges under the new embedding space
             self._conn.execute("DELETE FROM hg_phrase_edges WHERE edge_type = 'synonym'")
             self._add_incremental_synonymy_edges([int(r["id"]) for r in stale[: mat.shape[0]]], mat)
             self._conn.commit()
         return True
+
+    def _filter_with_recognition_memory(
+        self,
+        *,
+        query: str,
+        candidates: list[tuple[list[int], str, float]],
+    ) -> list[tuple[list[int], float]]:
+        """HippoRAG 2 Section 3.3 Recognition Memory filter over candidate facts/phrases.
+
+        Each candidate is ``(phrase_ids, fact_or_context_text, dense_sim)``.
+        1. If an LLM provider is configured, runs exact HippoRAG 2 LLM fact selection.
+        2. Otherwise runs the active neural cross-encoder (Voyage/Cohere/Jina/PyTorch MPS)
+           to prune low-relevance false-positive seed hubs before PPR propagation.
+        """
+        if not candidates:
+            return []
+
+        # Path A: Faithful HippoRAG 2 LLM Recognition Memory (when an LLM API/CLI is configured)
+        if active_llm_provider() and len(candidates) > 1:
+            numbered = "\n".join(f"[{i}] {txt[:260]}" for i, (_, txt, _) in enumerate(candidates))
+            prompt = (
+                "Select ONLY the candidate facts/concepts below that are directly relevant to or "
+                "help bridge the query. Return JSON: {\"selected\": [index, ...]}. "
+                "Return {\"selected\": []} if none are relevant.\n\n"
+                f"Query: {query}\n\nCandidates:\n{numbered}"
+            )
+            raw, err = call_llm(prompt, json_mode=True, timeout=20.0)
+            if not err and raw:
+                try:
+                    cleaned = raw.strip()
+                    if cleaned.startswith("```"):
+                        lines = cleaned.splitlines()
+                        cleaned = "\n".join(lines[1:-1]).strip() if len(lines) >= 2 else cleaned
+                    sel = json.loads(cleaned).get("selected")
+                    if isinstance(sel, list):
+                        approved: list[tuple[list[int], float]] = []
+                        for idx in sel:
+                            if isinstance(idx, int) and 0 <= idx < len(candidates):
+                                pids, _, sim = candidates[idx]
+                                approved.append((pids, max(sim, 0.5)))
+                        return approved
+                except Exception:
+                    pass
+
+        # Path B: Neural Cross-Encoder Recognition Memory (zero-LLM SOTA filtering!)
+        if not isinstance(self._reranker, LexicalProximityReranker) and len(candidates) > 1:
+            try:
+                docs = [txt[:400] for _, txt, _ in candidates]
+                reranked = self._reranker.rerank(query, docs, top_k=len(candidates))
+                if reranked:
+                    ce_vals = [sc for _, sc in reranked]
+                    ce_lo, ce_hi = min(ce_vals), max(ce_vals)
+                    ce_span = (ce_hi - ce_lo) if (ce_hi - ce_lo) > 1e-9 else 1.0
+                    approved = []
+                    for idx, ce_score in reranked:
+                        if 0 <= idx < len(candidates):
+                            pids, _, dense_sim = candidates[idx]
+                            ce_norm = (ce_score - ce_lo) / ce_span
+                            if ce_norm >= 0.45 or dense_sim >= 0.90:
+                                approved.append((pids, dense_sim * (0.4 + ce_norm)))
+                    if approved:
+                        return approved
+            except Exception:
+                pass
+
+        return [(pids, sim) for pids, _, sim in candidates]
 
     def search_ppr(
         self,
@@ -474,7 +611,7 @@ class HippoGraphStore:
         limit: int = 10,
         link_top_k: int = 15,
     ) -> tuple[int, list[DocHit]]:
-        """Run HippoRAG 2 Dual-Node Undirected Personalized PageRank over Passages + Phrases."""
+        """Run HippoRAG 2 Recognition Memory + Dual-Node Undirected Personalized PageRank."""
         clauses: list[str] = ["1=1"]
         params: list[object] = []
         if source:
@@ -516,8 +653,8 @@ class HippoGraphStore:
                 )
                 ce_rows.extend(
                     self._conn.execute(
-                        f"SELECT p1, p2, edge_type, SUM(weight) AS weight FROM hg_chunk_edges "
-                        f"WHERE chunk_id IN ({qm}) GROUP BY p1, p2, edge_type",
+                        f"SELECT p1, p2, edge_type, MAX(predicate) AS predicate, SUM(weight) AS weight "
+                        f"FROM hg_chunk_edges WHERE chunk_id IN ({qm}) GROUP BY p1, p2, edge_type",
                         batch,
                     ).fetchall()
                 )
@@ -536,7 +673,6 @@ class HippoGraphStore:
                         ).fetchall()
                     )
 
-        # Backfill stale phrase vectors outside main read if embedder changed
         if phrase_rows and self._backfill_phrase_vectors(phrase_rows):
             with self._lock:
                 phrase_rows = []
@@ -571,37 +707,61 @@ class HippoGraphStore:
         active_phrases = list(phrase_rows)
         n_phrases = len(active_phrases)
         ph_idx_map = {int(r["id"]): n_passages + i for i, r in enumerate(active_phrases)}
+        ph_display = {int(r["id"]): str(r["display"]) for r in active_phrases}
         n_total = n_passages + n_phrases
 
-        adj: list[dict[int, float]] = [{} for _ in range(n_total)]
+        edge_rows_idx: list[int] = []
+        edge_cols_idx: list[int] = []
+        edge_vals: list[float] = []
         phrase_doc_freq: dict[int, int] = defaultdict(int)
+        phrase_sample_chunk: dict[int, int] = {}
+
         for r in pp_rows:
             cid = int(r["chunk_id"])
             pid = int(r["phrase_id"])
             if cid in p_idx_map and pid in ph_idx_map:
                 u = p_idx_map[cid]
                 v = ph_idx_map[pid]
-                adj[u][v] = adj[u].get(v, 0.0) + 1.0
-                adj[v][u] = adj[v].get(u, 0.0) + 1.0
+                edge_rows_idx.extend((u, v))
+                edge_cols_idx.extend((v, u))
+                edge_vals.extend((1.0, 1.0))
                 phrase_doc_freq[pid] += 1
+                phrase_sample_chunk.setdefault(pid, cid)
 
-        for r in (*ce_rows, *syn_rows):
+        openie_facts: list[tuple[int, int, str]] = []
+        for r in ce_rows:
             p1, p2 = int(r["p1"]), int(r["p2"])
             if p1 in ph_idx_map and p2 in ph_idx_map:
                 u = ph_idx_map[p1]
                 v = ph_idx_map[p2]
-                mult = 1.4 if r["edge_type"] == "openie" else (1.2 if r["edge_type"] == "synonym" else 0.5)
+                et = str(r["edge_type"])
+                mult = 1.4 if et == "openie" else 0.5
                 w = float(r["weight"]) * mult
-                adj[u][v] = adj[u].get(v, 0.0) + w
-                adj[v][u] = adj[v].get(u, 0.0) + w
+                edge_rows_idx.extend((u, v))
+                edge_cols_idx.extend((v, u))
+                edge_vals.extend((w, w))
+                if et == "openie":
+                    pred = str(r["predicate"] or "related_to")
+                    openie_facts.append((p1, p2, f"{ph_display[p1]} {pred} {ph_display[p2]}"))
+
+        for r in syn_rows:
+            p1, p2 = int(r["p1"]), int(r["p2"])
+            if p1 in ph_idx_map and p2 in ph_idx_map:
+                u = ph_idx_map[p1]
+                v = ph_idx_map[p2]
+                w = float(r["weight"]) * 1.2
+                edge_rows_idx.extend((u, v))
+                edge_cols_idx.extend((v, u))
+                edge_vals.extend((w, w))
 
         q_low = query.lower()
         q_tokens = {t.lower() for t in _tokenize_terms(query)}
 
-        # 1. Phrase seed weights: dense similarity + exact match, damped by 1 / doc_freq
+        # 1. Candidate fact/phrase retrieval + Recognition Memory filtering
         phrase_weights = np.zeros(n_total, dtype=np.float64)
         if active_phrases:
             ph_sims = np.zeros(n_phrases, dtype=np.float64)
+            ph_sim_by_id: dict[int, float] = {}
             for i, r in enumerate(active_phrases):
                 blob = r["vector"]
                 sim = 0.0
@@ -611,18 +771,42 @@ class HippoGraphStore:
                 if nk in q_low or nk in q_tokens:
                     sim += 0.85
                 ph_sims[i] = sim
+                ph_sim_by_id[int(r["id"])] = sim
 
-            top_k = min(link_top_k, n_phrases)
-            top_ph_idx = np.argpartition(ph_sims, -top_k)[-top_k:]
-            for idx in top_ph_idx:
-                s = float(ph_sims[int(idx)])
-                if s <= 0.12:
-                    continue
-                pid = int(active_phrases[int(idx)]["id"])
-                df = max(1, phrase_doc_freq.get(pid, 1))
-                if n_passages >= 6 and (df / n_passages) > 0.5:
-                    continue
-                phrase_weights[ph_idx_map[pid]] = s / float(df)
+            recog_cands: list[tuple[list[int], str, float]] = []
+            if openie_facts:
+                scored_facts = [
+                    ([p1, p2], ftxt, max(ph_sim_by_id.get(p1, 0.0), ph_sim_by_id.get(p2, 0.0)))
+                    for p1, p2, ftxt in openie_facts
+                ]
+                scored_facts.sort(key=lambda x: -x[2])
+                recog_cands = [item for item in scored_facts[:link_top_k] if item[2] > 0.12]
+            else:
+                top_k = min(link_top_k, n_phrases)
+                top_ph_idx = np.argpartition(ph_sims, -top_k)[-top_k:]
+                top_ph_idx = top_ph_idx[np.argsort(ph_sims[top_ph_idx])[::-1]]
+                for idx in top_ph_idx:
+                    s = float(ph_sims[int(idx)])
+                    if s <= 0.12:
+                        continue
+                    r = active_phrases[int(idx)]
+                    pid = int(r["id"])
+                    df = max(1, phrase_doc_freq.get(pid, 1))
+                    if n_passages >= 6 and (df / n_passages) > 0.5:
+                        continue
+                    sample_cid = phrase_sample_chunk.get(pid)
+                    ctx = str(chunk_by_id[sample_cid]["text"])[:240] if sample_cid in chunk_by_id else ""
+                    recog_cands.append(([pid], f"{r['display']} — {ctx}".strip(), s))
+
+            approved = self._filter_with_recognition_memory(query=query, candidates=recog_cands)
+            for pids, score in approved:
+                for pid in pids:
+                    if pid not in ph_idx_map:
+                        continue
+                    df = max(1, phrase_doc_freq.get(pid, 1))
+                    if n_passages >= 6 and (df / n_passages) > 0.5:
+                        continue
+                    phrase_weights[ph_idx_map[pid]] = max(phrase_weights[ph_idx_map[pid]], score / float(df))
 
         # 2. Passage seed weights: min-max normalized dense score * passage_node_weight (0.05)
         passage_weights = np.zeros(n_total, dtype=np.float64)
@@ -633,39 +817,25 @@ class HippoGraphStore:
             if blob and r["embedder"] == emb_name and int(r["dim"]) == dim:
                 raw_p_sims[i] = max(0.0, float(np.dot(q_vec, unpack_vector(blob, dim))))
         norm_p_sims = _min_max_normalize(raw_p_sims)
-        passage_weights[:n_passages] = norm_p_sims * self._passage_node_weight
+        # HippoRAG 2 fallback: if Recognition Memory approved zero facts, rely cleanly on passage seeds
+        p_weight = 1.0 if float(phrase_weights.sum()) <= 1e-12 else self._passage_node_weight
+        passage_weights[:n_passages] = norm_p_sims * p_weight
 
-        # 3. Combined reset distribution r
+        # 3. Combined reset distribution r + vectorized sparse PPR
         reset = phrase_weights + passage_weights
         r_sum = float(reset.sum())
         if r_sum <= 1e-12:
             return 0, []
         reset /= r_sum
 
-        # 4. Undirected Personalized PageRank power iteration (with convergence early exit)
-        d = self._damping
-        p = reset.copy()
-        out_sums = [sum(nbrs.values()) for nbrs in adj]
-        for _ in range(30):
-            new_p = (1.0 - d) * reset
-            dangling = 0.0
-            for u in range(n_total):
-                pu = p[u]
-                if pu <= 1e-15:
-                    continue
-                deg = out_sums[u]
-                if deg <= 0.0:
-                    dangling += pu
-                    continue
-                coeff = d * pu / deg
-                for v, w in adj[u].items():
-                    new_p[v] += coeff * w
-            if dangling > 0.0:
-                new_p += d * dangling * reset
-            delta = float(np.abs(new_p - p).sum())
-            p = new_p
-            if delta < 1e-6:
-                break
+        p = _solve_sparse_ppr(
+            n_total,
+            edge_rows_idx,
+            edge_cols_idx,
+            edge_vals,
+            reset,
+            damping=self._damping,
+        )
 
         doc_scores = p[:n_passages]
         order = np.argsort(doc_scores)[::-1]

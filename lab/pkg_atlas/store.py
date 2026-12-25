@@ -19,7 +19,9 @@ from lab.pkg_atlas.models import DocChunk, DocHit, GrepHit, GrepResult, IndexedS
 from lab.pkg_atlas.vectors import (
     EmbeddingProvider,
     LexicalProximityReranker,
+    LocalSemanticHashEmbedder,
     RerankerProvider,
+    VectorIndex,
     local_rerank_score,
     pack_vector,
     rrf_fuse,
@@ -71,12 +73,12 @@ class FTSChunkStore:
         self._embedder = embedder or select_embedding_provider()
         self._reranker = reranker or select_reranker_provider()
         self._write_version = 0
-        self._vec_cache: dict[tuple[str, str, tuple[str, ...]], tuple[int, list[int], np.ndarray]] = {}
+        self._vec_cache: dict[tuple[str, str, tuple[str, ...]], tuple[int, VectorIndex]] = {}
         db_path.parent.mkdir(parents=True, exist_ok=True)
         self._conn = sqlite3.connect(str(db_path), timeout=30.0, check_same_thread=False)
         self._conn.row_factory = sqlite3.Row
         self._init_schema()
-        self._hippo = HippoGraphStore(db_path, embedder=self._embedder)
+        self._hippo = HippoGraphStore(db_path, embedder=self._embedder, reranker=self._reranker)
 
     @property
     def hippo(self) -> HippoGraphStore:
@@ -344,7 +346,7 @@ class FTSChunkStore:
             self._write_version += 1
             self._vec_cache.clear()
 
-    def _load_vector_matrix(
+    def _load_vector_index(
         self,
         *,
         source: str,
@@ -352,13 +354,13 @@ class FTSChunkStore:
         sc_sql: str,
         sc_params: list[object],
         row_cache: dict[int, sqlite3.Row],
-    ) -> tuple[list[int], np.ndarray | None]:
+    ) -> VectorIndex | None:
         emb_name = self._embedder.name
         dim = self._embedder.dim
         cache_key = (emb_name, source.lower(), tuple(s.lower() for s in (scope or ())))
         cached = self._vec_cache.get(cache_key)
         if cached is not None and cached[0] == self._write_version:
-            return cached[1], cached[2]
+            return cached[1]
 
         cand_rows = self._conn.execute(
             "SELECT c.id, c.source, c.rel_path, c.abs_path, c.title, c.start_line, c.end_line, c.text, "
@@ -392,12 +394,12 @@ class FTSChunkStore:
                 vecs_list.append(unpack_vector(blob, dim))
 
         if not vecs_list:
-            return [], None
-        mat = np.vstack(vecs_list)
+            return None
+        vindex = VectorIndex(ids_arr, np.vstack(vecs_list))
         if len(self._vec_cache) > 16:
             self._vec_cache.clear()
-        self._vec_cache[cache_key] = (self._write_version, ids_arr, mat)
-        return ids_arr, mat
+        self._vec_cache[cache_key] = (self._write_version, vindex)
+        return vindex
 
     def _hydrate_rows(self, chunk_ids: Sequence[int], row_cache: dict[int, sqlite3.Row]) -> None:
         missing = [cid for cid in chunk_ids if cid not in row_cache]
@@ -498,25 +500,18 @@ class FTSChunkStore:
                 scored_bm25.sort(key=lambda h: (-h.score, h.source, h.rel_path, h.start_line))
                 return len(scored_bm25), scored_bm25[:limit]
 
-            # 2. Dense vector candidates (semantic + hybrid)
+            # 2. Dense vector candidates via exact BLAS (<4096) or automatic IVF ANN (>=4096)
             vec_ids: list[int] = []
             vec_sims: dict[int, float] = {}
             try:
                 q_vec = self._embedder.embed_query(query)
-                ids_arr, mat = self._load_vector_matrix(
+                vindex = self._load_vector_index(
                     source=source, scope=scope, sc_sql=sc_sql, sc_params=sc_params, row_cache=row_cache,
                 )
-                if mat is not None and ids_arr:
-                    sims = mat @ q_vec
-                    top_n = min(len(ids_arr), max(limit * 6, 60))
-                    top_idx = np.argpartition(sims, -top_n)[-top_n:]
-                    top_idx = top_idx[np.argsort(sims[top_idx])[::-1]]
-                    for i in top_idx:
-                        sim = float(sims[i])
-                        if sim > 0.05:
-                            cid = ids_arr[int(i)]
-                            vec_ids.append(cid)
-                            vec_sims[cid] = sim
+                if vindex is not None:
+                    for cid, sim in vindex.search(q_vec, top_k=max(limit * 6, 60), min_sim=0.05):
+                        vec_ids.append(cid)
+                        vec_sims[cid] = sim
             except Exception:
                 vec_ids = []
 
@@ -524,7 +519,9 @@ class FTSChunkStore:
                 pool_ids = vec_ids[: max(limit * 3, 25)]
                 base_map = {cid: vec_sims.get(cid, 0.0) for cid in pool_ids}
             else:
-                fused = rrf_fuse([bm25_ids, vec_ids], weights=[1.25, 1.0], k=60)
+                # Favor real neural embeddings over OR-joined BM25; keep BM25 slightly higher only for hash fallback
+                rrf_w = [1.25, 1.0] if isinstance(self._embedder, LocalSemanticHashEmbedder) else [0.85, 1.35]
+                fused = rrf_fuse([bm25_ids, vec_ids], weights=rrf_w, k=60)
                 pool_ids = sorted(fused, key=lambda cid: -fused[cid])[: max(limit * 3, 25)]
                 base_map = {cid: fused[cid] * 60.0 for cid in pool_ids}
 
@@ -543,11 +540,20 @@ class FTSChunkStore:
                         for cid in pool_ids
                     ]
                     reranked = self._reranker.rerank(query, docs_text, top_k=len(pool_ids))
-                    for idx_in_pool, rel_score in reranked:
-                        if 0 <= idx_in_pool < len(pool_ids):
-                            cid = pool_ids[idx_in_pool]
-                            # Blend neural cross-encoder probability with normalized RRF prior for stability
-                            final_scores[cid] = round(rel_score * 10.0 + base_map[cid] * 0.2, 4)
+                    if reranked:
+                        ce_vals = [sc for _, sc in reranked]
+                        ce_lo, ce_hi = min(ce_vals), max(ce_vals)
+                        ce_span = (ce_hi - ce_lo) if (ce_hi - ce_lo) > 1e-9 else 1.0
+                        base_vals = [base_map[cid] for cid in pool_ids]
+                        b_lo, b_hi = min(base_vals), max(base_vals)
+                        b_span = (b_hi - b_lo) if (b_hi - b_lo) > 1e-9 else 1.0
+                        for idx_in_pool, rel_score in reranked:
+                            if 0 <= idx_in_pool < len(pool_ids):
+                                cid = pool_ids[idx_in_pool]
+                                ce_norm = (rel_score - ce_lo) / ce_span
+                                b_norm = (base_map[cid] - b_lo) / b_span
+                                # Cross-encoder dominates (0.85) with normalized RRF prior (0.15)
+                                final_scores[cid] = round((0.85 * ce_norm + 0.15 * b_norm) * 10.0, 4)
                 except Exception:
                     final_scores = {}
 
