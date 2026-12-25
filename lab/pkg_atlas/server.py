@@ -52,6 +52,7 @@ class _IndexArgs(AtlasBaseModel):
     sources: str = Field(min_length=1)
     label: str = Field(default="")
     max_pages: int = Field(default=10, ge=1, le=50)
+    refresh: bool = Field(default=False)
 
 
 class _DocsArgs(AtlasBaseModel):
@@ -541,15 +542,14 @@ def atlas_source(
 
 
 @mcp.tool()
-def atlas_index(sources: str, label: str = "", max_pages: int = 10) -> str:
-    """Concurrently ingest & index PyPI, npm, crates.io, GitHub repos, arXiv PDFs, PDFs, web docs, or local paths.
+def atlas_index(sources: str, label: str = "", max_pages: int = 10, refresh: bool = False) -> str:
+    """Concurrently ingest & index PyPI, npm, crates.io, Go, GitHub repos, HF, OpenAPI, vaults, arXiv/DOI/PDFs, archives, web docs, or local paths.
 
-    Pass comma-separated specs in ``sources``: e.g. ``"pypi:rdkit, npm:zod, crates:burn, github:owner/repo, arxiv:2410.21265, https://docs..., ./local_dir"``.
-    Web URLs automatically follow sitemap.xml and same-prefix documentation links up to ``max_pages``.
+    Pass comma-separated specs in ``sources``. Set ``refresh=True`` to bypass the 24h remote cache TTL and check live GitHub HEAD SHAs / web docs immediately.
     Zero code is executed when unpacking packages; discovered Python packages are searchable via ``atlas_inspect``.
     """
-    args = _IndexArgs(sources=sources, label=label, max_pages=max_pages)
-    res = get_atlas().index_sources(args.sources, label=args.label, max_pages=args.max_pages)
+    args = _IndexArgs(sources=sources, label=label, max_pages=max_pages, refresh=refresh)
+    res = get_atlas().index_sources(args.sources, label=args.label, max_pages=args.max_pages, refresh=args.refresh)
     return _format_index(res)
 
 

@@ -1054,3 +1054,15 @@ def test_universal_lab_format_extractors_logs_ipynb_office_sqlite_numpy_and_arch
     assert any("runs.sqlite" in h.rel_path for h in atlas.search_docs("sweep_runs run_kestrel_77", mode="bm25").hits)
     assert any("activations.npz" in h.rel_path for h in atlas.search_docs("layer0_grad float32", mode="bm25").hits)
     assert any("finding.md" in h.rel_path for h in atlas.search_docs("QuantumFluxGate", mode="bm25").hits)
+
+    # 6. Remote cache TTL & refresh=True freshness semantics
+    from lab.pkg_atlas.sources import _cache_is_fresh, _write_cache_meta
+
+    cdir = tmp_path / "remote_cache" / "demo"
+    cdir.mkdir(parents=True)
+    (cdir / "page.md").write_text("# v1\n", encoding="utf-8")
+    _write_cache_meta(cdir, sha="abc123")
+    assert _cache_is_fresh(cdir, refresh=False) is True
+    assert _cache_is_fresh(cdir, refresh=True) is False
+    monkeypatch.setenv("PKG_ATLAS_CACHE_TTL_HOURS", "0")
+    assert _cache_is_fresh(cdir, refresh=False) is False

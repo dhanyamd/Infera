@@ -20,9 +20,11 @@ import io
 import json
 import os
 import re
+import shutil
 import subprocess
 import tarfile
 import threading
+import time
 import tomllib
 import xml.etree.ElementTree as ET
 import zipfile
@@ -68,6 +70,55 @@ def _github_headers() -> dict[str, str]:
     if token := (os.environ.get("GITHUB_TOKEN") or os.environ.get("GH_TOKEN") or "").strip():
         headers["Authorization"] = f"Bearer {token}"
     return headers
+
+
+def _cache_ttl_seconds() -> float:
+    raw = os.environ.get("PKG_ATLAS_CACHE_TTL_HOURS", "24").strip()
+    try:
+        hours = float(raw)
+    except ValueError:
+        hours = 24.0
+    return max(0.0, hours * 3600.0)
+
+
+def _cache_meta_path(dest: Path) -> Path:
+    return dest.parent / f".{dest.name}.meta.json"
+
+
+def _read_cache_meta(dest: Path) -> dict[str, object]:
+    mp = _cache_meta_path(dest)
+    if not mp.is_file():
+        return {}
+    try:
+        data = json.loads(mp.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
+    except Exception:
+        return {}
+
+
+def _write_cache_meta(dest: Path, **fields: object) -> None:
+    mp = _cache_meta_path(dest)
+    mp.parent.mkdir(parents=True, exist_ok=True)
+    payload = _read_cache_meta(dest)
+    payload.update(fields)
+    payload["fetched_at"] = time.time()
+    mp.write_text(json.dumps(payload), encoding="utf-8")
+
+
+def _cache_is_fresh(dest: Path, *, refresh: bool, glob_pat: str = "*") -> bool:
+    if refresh or not dest.is_dir() or not any(dest.glob(glob_pat)):
+        return False
+    ttl = _cache_ttl_seconds()
+    if ttl <= 0.0:
+        return False
+    meta = _read_cache_meta(dest)
+    fetched_at = float(meta.get("fetched_at") or 0.0)
+    if fetched_at <= 0.0:
+        try:
+            fetched_at = dest.stat().st_mtime
+        except OSError:
+            return False
+    return (time.time() - fetched_at) < ttl
 
 
 def _format_vault_note(path: Path, raw_text: str) -> str:
@@ -996,7 +1047,7 @@ class SourceLibrary:
                 _safe_extract_tar(blob, dest, strip_top_dir=True)
         return f"crates:{name}", "crates", dest
 
-    def _fetch_github(self, spec: str) -> tuple[str, SourceKind, Path]:
+    def _fetch_github(self, spec: str, *, refresh: bool = False) -> tuple[str, SourceKind, Path]:
         m = _GITHUB_URL_RE.match(spec)
         if m:
             owner, repo, ref = m.group(1), m.group(2), m.group(3)
@@ -1009,20 +1060,50 @@ class SourceLibrary:
             ref = parts[2] if len(parts) > 2 else ""
         label = f"github:{owner}/{repo}"
         dest = self._cache_root / "github" / f"{owner}__{repo}"
-        if not (dest.is_dir() and any(dest.iterdir())):
+        has_cache = dest.is_dir() and any(dest.iterdir())
+        if _cache_is_fresh(dest, refresh=refresh):
+            return label, "github", dest
+
+        # Check live HEAD commit SHA before re-downloading when cache already exists
+        remote_sha = ""
+        cached_sha = str(_read_cache_meta(dest).get("sha") or "")
+        with httpx2.Client(
+            timeout=45.0,
+            follow_redirects=True,
+            headers=_github_headers(),
+        ) as client:
+            try:
+                sha_url = f"https://api.github.com/repos/{owner}/{repo}/commits/{ref or 'HEAD'}"
+                sr = client.get(sha_url)
+                if sr.status_code == 200:
+                    remote_sha = str(sr.json().get("sha") or "")
+                    if has_cache and remote_sha and remote_sha == cached_sha:
+                        _write_cache_meta(dest, sha=remote_sha)
+                        return label, "github", dest
+            except Exception:
+                if has_cache and not refresh:
+                    return label, "github", dest
+
             zip_url = (
                 f"https://github.com/{owner}/{repo}/archive/refs/heads/{ref}.zip"
                 if ref
                 else f"https://api.github.com/repos/{owner}/{repo}/zipball"
             )
-            with httpx2.Client(
-                timeout=45.0,
-                follow_redirects=True,
-                headers=_github_headers(),
-            ) as client:
+            try:
                 resp = client.get(zip_url)
                 resp.raise_for_status()
-                _safe_extract_zip(resp.content, dest, strip_top_dir=True)
+                staging = dest.parent / f".{dest.name}.staging"
+                if staging.exists():
+                    shutil.rmtree(staging, ignore_errors=True)
+                _safe_extract_zip(resp.content, staging, strip_top_dir=True)
+                if dest.exists():
+                    shutil.rmtree(dest, ignore_errors=True)
+                staging.rename(dest)
+                _write_cache_meta(dest, sha=remote_sha)
+            except Exception:
+                if has_cache:
+                    return label, "github", dest
+                raise
         return label, "github", dest
 
     def _fetch_go(self, mod_spec: str) -> tuple[str, SourceKind, Path]:
@@ -1045,7 +1126,7 @@ class SourceLibrary:
                 _safe_extract_zip(zr.content, dest, strip_top_dir=True)
         return f"go:{mod_path}", "go", dest
 
-    def _fetch_huggingface(self, spec: str) -> tuple[str, SourceKind, Path]:
+    def _fetch_huggingface(self, spec: str, *, refresh: bool = False) -> tuple[str, SourceKind, Path]:
         """Index a HuggingFace dataset or model card + schema + sample rows (optional ``HF_TOKEN``)."""
         repo_id = spec.strip().strip("/")
         safe = repo_id.replace("/", "__")
@@ -1054,7 +1135,8 @@ class SourceLibrary:
         if token := os.environ.get("HF_TOKEN", "").strip():
             headers["Authorization"] = f"Bearer {token}"
 
-        if dest.is_dir() and any(dest.glob("*.md")):
+        has_cache = dest.is_dir() and any(dest.glob("*.md"))
+        if _cache_is_fresh(dest, refresh=refresh, glob_pat="*.md"):
             return f"hf:{repo_id}", "huggingface", dest
 
         dest.mkdir(parents=True, exist_ok=True)
@@ -1128,7 +1210,10 @@ class SourceLibrary:
                 pass
 
         if wrote == 0:
+            if has_cache:
+                return f"hf:{repo_id}", "huggingface", dest
             raise ValueError(f"Could not fetch HuggingFace dataset or model metadata for {repo_id!r}.")
+        _write_cache_meta(dest)
         return f"hf:{repo_id}", "huggingface", dest
 
     def _fetch_openapi(self, spec: str) -> tuple[str, SourceKind, Path]:
@@ -1348,10 +1433,11 @@ class SourceLibrary:
                 pass
         return urls[:max_pages]
 
-    def _fetch_web_docs(self, url: str, *, max_pages: int = 1) -> tuple[str, SourceKind, Path]:
+    def _fetch_web_docs(self, url: str, *, max_pages: int = 1, refresh: bool = False) -> tuple[str, SourceKind, Path]:
         digest = hashlib.sha256(f"{url}::{max_pages}".encode()).hexdigest()[:12]
         dest = self._cache_root / "web" / digest
-        if dest.is_dir() and any(dest.glob("*.md")):
+        has_cache = dest.is_dir() and any(dest.glob("*.md"))
+        if _cache_is_fresh(dest, refresh=refresh, glob_pat="*.md"):
             return url, "web", dest
 
         targets = self._discover_site_urls(url, max_pages=max_pages)
@@ -1394,10 +1480,13 @@ class SourceLibrary:
             (dest / fname).write_text(f"# {page_url}\n\n{body}\n", encoding="utf-8")
             saved += 1
         if saved == 0:
+            if has_cache:
+                return url, "web", dest
             raise ValueError(f"No readable text extracted from {url}")
+        _write_cache_meta(dest, url=url)
         return url, "web", dest
 
-    def ingest_one(self, spec: str, *, label: str = "", max_pages: int = 10) -> IndexedSourceInfo:
+    def ingest_one(self, spec: str, *, label: str = "", max_pages: int = 10, refresh: bool = False) -> IndexedSourceInfo:
         raw = spec.strip()
         if not raw:
             raise ValueError("Empty source spec.")
@@ -1435,7 +1524,7 @@ class SourceLibrary:
             lbl, kind, root = self._fetch_go(raw[3:].strip())
         elif low.startswith("hf:") or low.startswith("huggingface:"):
             repo = raw.split(":", 1)[1].strip()
-            lbl, kind, root = self._fetch_huggingface(repo)
+            lbl, kind, root = self._fetch_huggingface(repo, refresh=refresh)
         elif low.startswith("openapi:") or low.startswith("swagger:"):
             spec_target = raw.split(":", 1)[1].strip()
             lbl, kind, root = self._fetch_openapi(spec_target)
@@ -1443,13 +1532,13 @@ class SourceLibrary:
             vpath = raw.split(":", 1)[1].strip()
             lbl, kind, root = self._fetch_vault(vpath)
         elif low.startswith("github:") or _GITHUB_URL_RE.match(raw):
-            lbl, kind, root = self._fetch_github(raw)
+            lbl, kind, root = self._fetch_github(raw, refresh=refresh)
         elif low.startswith("doi:"):
             lbl, kind, root = self._fetch_doi(raw[4:].strip())
         elif low.startswith("arxiv:") or _ARXIV_ID_RE.search(raw) or (low.startswith(("http://", "https://")) and low.split("?")[0].endswith(".pdf")):
             lbl, kind, root = self._fetch_pdf_or_arxiv(raw)
         elif low.startswith(("http://", "https://")):
-            lbl, kind, root = self._fetch_web_docs(raw, max_pages=max_pages)
+            lbl, kind, root = self._fetch_web_docs(raw, max_pages=max_pages, refresh=refresh)
         else:
             raise FileNotFoundError(
                 f"Source {raw!r} not found locally; prefix remote targets with "
@@ -1457,7 +1546,7 @@ class SourceLibrary:
             )
         return self._ingest_directory(label or lbl, kind, root)
 
-    def ingest_many(self, specs: Iterable[str], *, label: str = "", max_pages: int = 10) -> IndexSourcesResult:
+    def ingest_many(self, specs: Iterable[str], *, label: str = "", max_pages: int = 10, refresh: bool = False) -> IndexSourcesResult:
         cleaned = [s.strip() for s in specs if s.strip()]
         if not cleaned:
             return IndexSourcesResult()
@@ -1467,7 +1556,7 @@ class SourceLibrary:
         def _work(item: str) -> tuple[str, IndexedSourceInfo | None, str]:
             try:
                 use_label = label if (label and len(cleaned) == 1) else ""
-                return item, self.ingest_one(item, label=use_label, max_pages=max_pages), ""
+                return item, self.ingest_one(item, label=use_label, max_pages=max_pages, refresh=refresh), ""
             except Exception as exc:
                 return item, None, f"{type(exc).__name__}: {exc}"
 
