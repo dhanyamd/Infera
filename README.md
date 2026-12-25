@@ -25,25 +25,27 @@ Infera solves this with an end-to-end engineering pipeline: a typed epistemic kn
 ```mermaid
 flowchart LR
     G0[("Trackinizer Graph (Before)\nPostgreSQL · Typed Epistemic IR")] --> EXP["Explorer\n100% DFS Cluster & Unlinked Flow Map"]
+    CTX[("pkg-atlas Primary Context Store\nTriple-Fusion · HippoRAG 2 · Tree-Sitter · Oracle\n(--context: Repos, Papers, Data, Logs, Web)")]
 
     subgraph DISCOVERY["Tool-Trail-Gated Collective (sagent · claude · gemini)"]
         direction LR
         EXP --> SCI["Scientist\nCross-Cluster & External Synthesis"]
-        SCI <-->|"Prior Art & Primary Texts"| RES["Researcher\nwesearch MCP · pkg-atlas MCP"]
-        SCI --> PLN["Planner\nPre-Registered Protocol · configgle"]
-        PLN --> COD["Coder\npkg-atlas MCP · sagent\n(priml optional for ML science)"]
-        COD --> CRT["Critic\nRaw Code & Numerical Audit"]
+        SCI <-->|"Prior Art & Primary Texts"| RES["Researcher\nwesearch MCP · Literature & Tooling"]
+        SCI --> PLN["Planner\nPre-Registered Protocol & Controls"]
+        PLN --> COD["Coder\nSandbox / Modal GPU Execution"]
+        COD --> CRT["Critic\nIndependent Code & Numerical Audit"]
         CRT -->|"Execution Defect"| COD
         CRT -->|"Protocol Flaw"| PLN
         CRT -->|"Cleared"| SCI
     end
 
+    CTX <-->|"Live MCP Primary Evidence"| DISCOVERY
     SCI --> G1[("Trackinizer Graph (After)\nVerified Issues & Beliefs")]
 
     subgraph EVAL["Blinded Orthogonal Evaluation & Method Evolution"]
         direction TB
         REF["Blind A/B Referees\nSubstance · Discovery · Coverage · Calibration"]
-        CHF["Chief Reconciler\nPareto Verdict & MUTATED_SKILL.md"]
+        CHF["Chief Reconciler\nPareto Verdict · FEEDBACK_REPORT.md"]
         REF --> CHF
     end
 
