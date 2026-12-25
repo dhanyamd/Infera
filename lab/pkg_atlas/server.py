@@ -79,7 +79,7 @@ class _ResearchArgs(AtlasBaseModel):
 
 
 class _ModulesArgs(AtlasBaseModel):
-    package: str = Field(default="priml", min_length=1)
+    package: str = Field(default="")
     prefix: str = Field(default="")
     include_baselines: bool = Field(default=False)
     offset: int = Field(default=0, ge=0)
@@ -435,13 +435,13 @@ def atlas_packages(extra_packages: str = "") -> str:
 
 @mcp.tool()
 def atlas_modules(
-    package: str = "priml",
+    package: str = "",
     prefix: str = "",
     include_baselines: bool = False,
     offset: int = 0,
     limit: int = 80,
 ) -> str:
-    """List every module inside ``package`` with docstring summary, symbol counts, and exports."""
+    """List every module inside ``package`` (defaults to first discovered package when empty) with docstrings and exports."""
     args = _ModulesArgs(
         package=package,
         prefix=prefix,
@@ -997,7 +997,9 @@ def main(argv: list[str] | None = None) -> None:
     atlas = get_atlas()
     if args.scope.strip():
         atlas.set_scope([s.strip() for s in args.scope.split(",") if s.strip()])
-    for watch_path in args.watch:
+    import os as _os
+    env_watch = [w.strip() for w in _os.environ.get("PKG_ATLAS_WATCH", "").split(",") if w.strip()]
+    for watch_path in (*args.watch, *env_watch):
         p = Path(watch_path).expanduser().resolve()
         if p.exists():
             atlas.start_watching(p)

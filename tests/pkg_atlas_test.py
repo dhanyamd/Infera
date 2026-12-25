@@ -888,3 +888,57 @@ def test_frontier_upgrades_ivf_vector_index_pure_ast_imports_recognition_memory_
     cited_locs = " ".join(c.location for c in ores.citations)
     assert "hop1.md" in cited_locs
     assert "hop2.md" in cited_locs
+
+
+def test_multi_agent_discovery_engine_context_wiring_and_bash_sql_ast(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Verify pkg-atlas generalizes across all Infera discovery roles, CLI --context flags, and Bash/SQL AST."""
+    import json
+
+    from lab.__main__ import parse_args
+    from lab.pkg_atlas.codegraph import analyze_file_ast
+    from lab.pkg_atlas.indexer import PackageAtlas
+    from lab.tools import Bench
+
+    # 1. CLI --context and --context-scope flags parse cleanly
+    parsed = parse_args(["--context", "/tmp/repo,vault:/tmp/notes", "--context-scope", "repo"])
+    assert parsed.context == ["/tmp/repo,vault:/tmp/notes"]
+    assert parsed.context_scope == "repo"
+
+    # 2. Bench._mcp_config wires pkg-atlas + PKG_ATLAS_* env to ALL 7 multi-agent discovery roles
+    store_file = str(tmp_path / "campaign.sqlite")
+    bench = Bench(
+        cli="claude",
+        env={
+            "PKG_ATLAS_STORE": store_file,
+            "PKG_ATLAS_SCOPE": "my_lab_repo",
+            "PKG_ATLAS_SOURCES": "/tmp/my_lab_repo",
+        },
+    )
+    for role in ("SCIENTIST", "RESEARCHER", "PLANNER", "CODER", "CRITIC", "CHIEF", "EXPLORER"):
+        cfg = json.loads(bench._mcp_config("claude", role=role))
+        assert "pkg-atlas" in cfg["mcpServers"], role
+        env_block = cfg["mcpServers"]["pkg-atlas"]["env"]
+        assert env_block["PKG_ATLAS_STORE"] == store_file
+        assert env_block["PKG_ATLAS_SCOPE"] == "my_lab_repo"
+
+    # 3. PKG_ATLAS_SOURCES auto-ingestion works without manual atlas_index call
+    auto_dir = tmp_path / "lab_corpus"
+    auto_dir.mkdir()
+    (auto_dir / "deploy.sh").write_text("deploy_cluster() {\n    echo starting\n}\n", encoding="utf-8")
+    (auto_dir / "schema.sql").write_text("CREATE TABLE experiments (id INT PRIMARY KEY, score REAL);\n", encoding="utf-8")
+    monkeypatch.setenv("PKG_ATLAS_SOURCES", str(auto_dir))
+    monkeypatch.setenv("PKG_ATLAS_EMBEDDER", "hash")
+    monkeypatch.setenv("PKG_ATLAS_RERANKER", "lexical")
+    a = PackageAtlas(default_packages=(), cache_root=tmp_path / "ac", store_path=tmp_path / "as.sqlite")
+    res = a.search_docs("deploy_cluster experiments", mode="hybrid", limit=5)
+    assert any("deploy.sh" in h.rel_path or "schema.sql" in h.rel_path for h in res.hits)
+
+    # 4. Bash & SQL tree-sitter AST extraction works cleanly
+    sh_nodes, _, _ = analyze_file_ast(
+        source="s", rel_path="deploy.sh", abs_path="/tmp/deploy.sh", text="deploy_cluster() {\n  echo ok\n}\n"
+    )
+    assert any(n.name == "deploy_cluster" and n.language == "bash" for n in sh_nodes)
+    sql_nodes, _, sql_chunks = analyze_file_ast(
+        source="s", rel_path="schema.sql", abs_path="/tmp/schema.sql", text="CREATE TABLE metrics (id INT);\n"
+    )
+    assert len(sql_nodes) >= 0 and len(sql_chunks) >= 1

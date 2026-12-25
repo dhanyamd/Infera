@@ -52,6 +52,9 @@ _LANG_BY_SUFFIX: dict[str, str] = {
     ".rs": "rust",
     ".go": "go",
     ".java": "java",
+    ".sh": "bash",
+    ".bash": "bash",
+    ".sql": "sql",
 }
 
 _PARSER_CACHE: dict[str, object | None] = {}
@@ -62,6 +65,8 @@ _DEF_NODE_TYPES: dict[str, set[str]] = {
     "rust": {"function_item", "struct_item", "enum_item", "trait_item", "impl_item"},
     "go": {"function_declaration", "method_declaration", "type_spec"},
     "java": {"class_declaration", "interface_declaration", "method_declaration", "constructor_declaration"},
+    "bash": {"function_definition"},
+    "sql": {"create_table", "create_view", "create_function"},
 }
 
 _CALL_NODE_TYPES: set[str] = {"call", "call_expression", "method_invocation"}
@@ -91,6 +96,8 @@ def _get_parser(lang: str) -> object | None:
         "rust": "tree_sitter_rust",
         "go": "tree_sitter_go",
         "java": "tree_sitter_java",
+        "bash": "tree_sitter_bash",
+        "sql": "tree_sitter_sql",
     }
     mod_name = mod_map.get(lang)
     if not mod_name:

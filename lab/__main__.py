@@ -93,6 +93,22 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         help="Workspace directory where agents write files and artifacts persist.",
     )
     parser.add_argument(
+        "--context",
+        action="append",
+        default=[],
+        help=(
+            "Primary data/knowledge sources to ingest into the campaign's shared pkg-atlas MCP store "
+            "before Round 1 (repeatable or comma-separated: local repos, PDF/paper dirs, vault:<dir>, "
+            "openapi:<spec>, hf:<repo>, github:<o/r>, arxiv:<id>, doi:<doi>, pypi:/npm:/crates:/go:, or URLs)."
+        ),
+    )
+    parser.add_argument(
+        "--context-scope",
+        type=str,
+        default="",
+        help="Optional comma-separated source scope filter isolating pkg-atlas queries to specific sources.",
+    )
+    parser.add_argument(
         "--task",
         type=str,
         default="",
@@ -324,6 +340,25 @@ def main(argv: list[str] | None = None) -> int:
         bench_env["TRACKINIZER_URL"] = args.url
     if getattr(args, "gpu", ""):
         bench_env["LAB_GPU"] = args.gpu
+
+    # Provision campaign-scoped primary pkg-atlas store shared by every role in the discovery loop
+    import os as _os
+    atlas_store = _os.environ.get("PKG_ATLAS_STORE", "").strip() or str((workdir / ".pkg_atlas" / "context.sqlite").resolve())
+    bench_env["PKG_ATLAS_STORE"] = atlas_store
+    raw_ctx = [s.strip() for item in getattr(args, "context", []) for s in item.split(",") if s.strip()]
+    if raw_ctx:
+        bench_env["PKG_ATLAS_SOURCES"] = ",".join(raw_ctx)
+        from lab.pkg_atlas.indexer import PackageAtlas
+        ctx_atlas = PackageAtlas(store_path=Path(atlas_store))
+        ing = ctx_atlas.index_sources(raw_ctx)
+        total_files = sum(i.file_count for i in ing.indexed)
+        total_chunks = sum(i.chunk_count for i in ing.indexed)
+        print(f"Primary Store: {atlas_store} ({len(ing.indexed)} sources, {total_files} files, {total_chunks} chunks)")
+        if ing.errors:
+            print(f"Context Errors: {ing.errors}")
+    if getattr(args, "context_scope", "").strip():
+        bench_env["PKG_ATLAS_SCOPE"] = args.context_scope.strip()
+
     bench = Bench(cli=args.cli, model=args.model, autonomy=args.autonomy,
                   timeout=int(getattr(args, "timeout", 3600) or 3600),
                   env=bench_env or None, thinking=args.thinking,

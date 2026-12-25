@@ -422,20 +422,29 @@ class Bench:
         })
 
     def _mcp_config(self, active_cli: str, role: str = "") -> str:
-        """Inline MCP config exposing ``pkg-atlas`` (working roles) and ``wesearch`` (claude/gemini).
+        """Inline MCP config exposing ``pkg-atlas`` (all working roles) and ``wesearch`` (claude/gemini).
 
         ``sagent`` already ships native ``wesearch`` tools (``PaperSearch``,
         ``PaperDetails``, ``PaperFetch``, ``PaperAuthor``, ``WebSearch``,
         ``WebFetch``) directly in-process, so only ``pkg-atlas`` is attached
-        via MCP there.
+        via MCP there. Forwards campaign-scoped ``PKG_ATLAS_*`` environment
+        variables so every agent shares one live primary knowledge store and
+        persistent cross-agent memory.
         """
         base_role = role.split(":", 1)[0].strip().upper()
         servers: Dict[str, Any] = {}
-        if base_role in ("SCIENTIST", "RESEARCHER", "PLANNER", "CODER", "CRITIC"):
-            servers["pkg-atlas"] = {
+        if base_role in ("SCIENTIST", "RESEARCHER", "PLANNER", "CODER", "CRITIC", "CHIEF", "EXPLORER"):
+            atlas_env = {
+                k: v for k, v in self.env.items()
+                if k.startswith("PKG_ATLAS_") and v
+            }
+            atlas_cfg: Dict[str, Any] = {
                 "command": sys.executable,
                 "args": ["-m", "lab.pkg_atlas"],
             }
+            if atlas_env:
+                atlas_cfg["env"] = atlas_env
+            servers["pkg-atlas"] = atlas_cfg
         if self.wesearch and active_cli in ("claude", "gemini"):
             servers["wesearch"] = {
                 "command": sys.executable,

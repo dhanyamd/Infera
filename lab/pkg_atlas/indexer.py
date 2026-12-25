@@ -700,13 +700,19 @@ class PackageAtlas:
     def list_modules(
         self,
         *,
-        package: str = "priml",
+        package: str = "",
         prefix: str = "",
         include_baselines: bool = False,
         offset: int = 0,
         limit: int = 80,
     ) -> ModulesResult:
-        idx = self.ensure_indexed(package)
+        target_pkg = package.strip() or (self._default_packages[0] if self._default_packages else "")
+        if not target_pkg:
+            return ModulesResult(
+                package="", prefix=prefix, include_baselines=include_baselines,
+                total=0, offset=0, limit=limit, has_more=False, modules=[],
+            )
+        idx = self.ensure_indexed(target_pkg)
         norm_prefix = prefix.strip().lower()
         filtered: list[ModuleSpec] = []
         for mod_name in sorted(idx.modules):
@@ -1075,6 +1081,11 @@ class PackageAtlas:
         return res
 
     def _ensure_default_doc_sources(self) -> None:
+        if not getattr(self, "_env_sources_loaded", False):
+            self._env_sources_loaded = True
+            env_sources = os.environ.get("PKG_ATLAS_SOURCES", "").strip()
+            if env_sources:
+                self.index_sources(env_sources)
         if self.sources._store.list_sources():
             self.sources.sync_local_sources()
             return
@@ -1284,9 +1295,11 @@ _SINGLETON_LOCK = threading.Lock()
 
 
 def get_atlas() -> PackageAtlas:
-    """Return process-wide cached ``PackageAtlas`` instance."""
+    """Return process-wide cached ``PackageAtlas`` instance (honoring ``PKG_ATLAS_STORE`` & ``PKG_ATLAS_SCOPE``)."""
     global _ATLAS_SINGLETON
     with _SINGLETON_LOCK:
         if _ATLAS_SINGLETON is None:
-            _ATLAS_SINGLETON = PackageAtlas()
+            raw_store = os.environ.get("PKG_ATLAS_STORE", "").strip()
+            store_path = Path(raw_store).expanduser().resolve() if raw_store else None
+            _ATLAS_SINGLETON = PackageAtlas(store_path=store_path)
         return _ATLAS_SINGLETON

@@ -64,7 +64,7 @@ Never cherry-pick isolated nodes, skim for keywords, or pick from the surface of
 </comprehend_the_knowledge_flow_before_you_hypothesize>
 
 <reading_the_graph>
-Read the graph before anything else, and read it as a graph rather than as a list with arrows. N records read as a list give you N things; the same N read as a graph give you every pair joined or not, every path and every absent path, a dependency order, and every region nothing reaches.
+Read the graph before anything else, and read it as a graph rather than as a list with arrows. N records read as a list give you N things; the same N read as a graph give you every pair joined or not, every path and every absent path, a dependency order, and every region nothing reaches. When `pkg-atlas` is attached, treat it as the lab's live primary knowledge store alongside the graph: query ingested repos, papers, notes, and datasets via `atlas_oracle`, `atlas_docs` (`mode="hybrid"` or `mode="hippo"` for multi-hop cross-document bridges), `atlas_repomap`, `atlas_git_context`, and `atlas_memory_search` to ground hypotheses in exact primary evidence rather than summaries alone, and persist durable cross-round findings via `atlas_memory_save`.
 
 Read backward from conclusions toward observations and assumptions. Read forward from foundations toward everything that depends on them. Read laterally across claims about one phenomenon, including claims that have no edge between them. If A says X and B says Y about the same thing, ask what they together say that neither says alone; if A rests on B and B rests on C, ask what happens to A when C fails. Then look across clusters for the same mechanism, quantity, dataset, instrument or assumption under a different name.
 
