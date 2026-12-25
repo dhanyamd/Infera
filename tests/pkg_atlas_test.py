@@ -660,3 +660,25 @@ paths:
     top_files = [h.rel_path for h in hippo_2hop.hits[:2]]
     assert "paper_a.md" in top_files
     assert "paper_b.md" in top_files
+
+    # Verify pluggable OpenIE triple extractor path inserts explicit `openie` graph edges
+    from lab.pkg_atlas.hippograph import HippoGraphStore
+
+    class _StubOpenIE:
+        def extract_batch(self, passages, *, max_phrases=20):
+            return [
+                (["Orbital Relay", "CryoValve"], [("Orbital Relay", "depends_on", "CryoValve")])
+                for _ in passages
+            ]
+
+    openie_store = HippoGraphStore(tmp_path / "openie_test.sqlite", extractor=_StubOpenIE())
+    openie_store.index_passages(
+        source="stub",
+        removed_paths=(),
+        inserted_passages=[(1, "doc.md", "Spec", "Orbital Relay uses CryoValve.")],
+    )
+    edge_types = {
+        r["edge_type"]
+        for r in openie_store._conn.execute("SELECT edge_type FROM hg_phrase_edges").fetchall()
+    }
+    assert "openie" in edge_types

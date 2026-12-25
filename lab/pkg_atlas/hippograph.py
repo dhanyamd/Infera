@@ -1,32 +1,38 @@
 """HippoRAG 2 (ICML 2025) Dual-Node Associative Personalized PageRank engine for ``pkg-atlas``.
 
-Faithfully implements the core non-parametric associative memory mechanism from
+Faithfully implements the non-parametric associative memory mechanism from
 *From RAG to Memory: Non-Parametric Continual Learning for Large Language Models*
-(arXiv:2502.14802 / OSU-NLP-Group/HippoRAG) with zero LLM indexing overhead:
+(arXiv:2502.14802 / OSU-NLP-Group/HippoRAG) with **zero hardcoded stop-word lists
+or domain regexes**:
 
-1. **Dual-Node Graph** in SQLite uniting **Passage nodes** (chunks from papers,
-   PDFs, notes, vaults, datasets, docs, or code) with **Phrase/Concept nodes**
-   (extracted structurally via wikilinks, tags, headings, citations, technical
-   compounds, and capitalized noun phrases).
-2. **Synonymy + Co-occurrence Edges**: incrementally links semantically close
-   phrase nodes whose embedding cosine similarity exceeds ``synonym_threshold``
-   (default ``0.80``) plus within-passage co-occurrence links.
-3. **Undirected Dual-Node Personalized PageRank**:
-   - Phrase seed mass damped by inverse chunk frequency (``score / doc_freq``).
-   - Passage seed mass scaled by ``passage_node_weight`` (default ``0.05``) on
-     min-max normalized dense passage similarity.
-   - Power-iteration PPR over the **undirected** weighted graph with
-     ``damping = 0.5`` (exact HippoRAG 2 default).
+1. **Pluggable ``PhraseExtractor`` Protocol**:
+   - ``StatisticalPhraseExtractor`` (zero-LLM offline default): extracts candidate
+     unigrams & bigrams and ranks them purely by **corpus-derived TF-IDF** so
+     high-frequency filler words in *any* language or domain are automatically
+     suppressed mathematically while high-specificity bridge concepts rise to the top.
+   - ``OpenIEExtractor`` (opt-in via ``PKG_ATLAS_OPENIE=1``): runs exact HippoRAG 2
+     LLM OpenIE ``(subject, predicate, object)`` triple extraction.
+2. **Dual-Node Graph** in SQLite uniting **Passage nodes** with **Phrase nodes**,
+   plus incremental **Synonymy edges** (``cosine >= 0.80``) and within-passage
+   co-occurrence / OpenIE relation edges.
+3. **Undirected Dual-Node Personalized PageRank** (``directed=False``, ``damping=0.5``,
+   phrase seeds damped by ``1 / doc_freq``, passage seeds scaled by
+   ``passage_node_weight = 0.05`` on min-max normalized dense similarity).
 """
 
 from __future__ import annotations
 
+import json
+import math
+import os
 import re
+import shlex
 import sqlite3
+import subprocess
 import threading
-from collections import defaultdict
+from collections import Counter, defaultdict
 from pathlib import Path
-from typing import Iterable, Sequence
+from typing import Iterable, Protocol, Sequence
 
 import numpy as np
 
@@ -38,68 +44,152 @@ from lab.pkg_atlas.vectors import (
     unpack_vector,
 )
 
-_WIKILINK_RE = re.compile(r"\[\[([^\[\]|]{2,80})(?:\|[^\[\]]+)?\]\]")
-_TAG_RE = re.compile(r"(?<!\w)#([a-zA-Z][a-zA-Z0-9_/-]{2,40})")
-_BACKTICK_RE = re.compile(r"`([a-zA-Z0-9_./:-]{3,60})`")
-_CITATION_RE = re.compile(r"\b(?:arXiv:\d{4}\.\d{4,5}|10\.\d{4,9}/[-._;()/:A-Za-z0-9]+)\b", re.I)
-# Multi-word capitalized technical/scientific noun phrases (e.g. "Personalized PageRank", "Gated DeltaNet")
-_PROPER_PHRASE_RE = re.compile(r"\b([A-Z][a-zA-Z0-9-]+(?:\s+[A-Z0-9][a-zA-Z0-9-]*){1,3})\b")
-# Technical compounds: snake_case, CamelCase, or hyphenated terms (e.g. "row-wise", "verify_jwt_token")
-_COMPOUND_RE = re.compile(
-    r"\b([a-zA-Z][a-z0-9]+(?:_[a-zA-Z0-9]+)+|[A-Z][a-z]+[A-Z][a-zA-Z0-9]+|[a-zA-Z]{2,}-[a-zA-Z0-9]{2,}(?:-[a-zA-Z0-9]{2,})?)\b"
-)
-_GENERIC_STOP = frozenset({
-    "the", "and", "for", "with", "from", "this", "that", "these", "those", "into",
-    "summary", "overview", "introduction", "abstract", "conclusion", "section",
-    "example", "examples", "note", "notes", "table", "figure", "true", "false",
-    "none", "null", "return", "import", "class", "function", "module", "default",
-    "tags", "wikilinks", "source", "authors", "venue", "year", "citations",
-})
+# Pure Unicode token tokenizer (no hardcoded keywords, no language/domain-specific patterns)
+_TOKEN_RE = re.compile(r"\w[\w.:/-]*\w|\w{3,}", re.UNICODE)
 
 
-def extract_phrases(title: str, text: str, *, max_phrases: int = 24) -> list[str]:
-    """Extract clean, domain-agnostic concept/entity phrases from any passage (zero LLM calls)."""
-    found: dict[str, str] = {}  # norm_key -> display phrase
+class PhraseExtractor(Protocol):
+    """Pluggable extractor returning ``(phrases, relation_triples)`` per passage."""
 
-    def _add(raw: str) -> None:
-        clean = " ".join(raw.strip(" .,;:()[]{}\"'`#").split())
-        if len(clean) < 3 or len(clean) > 72:
-            return
-        low = clean.lower()
-        if low in _GENERIC_STOP or low.isdigit():
-            return
-        # Skip overly long sentences or pure stop-word pairs
-        words = low.split()
-        if len(words) > 5 or all(w in _GENERIC_STOP for w in words):
-            return
-        if low not in found:
-            found[low] = clean
+    def extract_batch(
+        self,
+        passages: Sequence[tuple[str, str]],
+        *,
+        max_phrases: int = 20,
+    ) -> list[tuple[list[str], list[tuple[str, str, str]]]]: ...
 
-    # 1. Explicit structural links & citations (highest precision)
-    for m in _WIKILINK_RE.finditer(text):
-        _add(m.group(1))
-    for m in _TAG_RE.finditer(text):
-        _add(m.group(1))
-    for m in _CITATION_RE.finditer(text):
-        _add(m.group(0))
-    for m in _BACKTICK_RE.finditer(text):
-        _add(m.group(1))
 
-    # 2. Section heading / AST symbol title
-    if title.strip():
-        # Strip leading AST kind keyword ("function foo" -> "foo")
-        t_clean = re.sub(r"^(?:function|class|method|struct|module|trait|impl)\s+", "", title.strip(), flags=re.I)
-        _add(t_clean)
+def _tokenize_terms(text: str) -> list[str]:
+    return [m.group(0) for m in _TOKEN_RE.finditer(text[:5000]) if len(m.group(0)) >= 3 and not m.group(0).isdigit()]
 
-    # 3. Capitalized multi-word scientific/technical noun phrases
-    for m in _PROPER_PHRASE_RE.finditer(text[:4000]):
-        _add(m.group(1))
 
-    # 4. Compound identifiers (snake_case, CamelCase, hyphenated technical terms)
-    for m in _COMPOUND_RE.finditer(text[:4000]):
-        _add(m.group(1))
+class StatisticalPhraseExtractor:
+    """Zero-hardcoding corpus-statistical TF-IDF keyphrase extractor (works in any domain/language)."""
 
-    return list(found.values())[:max_phrases]
+    def extract_batch(
+        self,
+        passages: Sequence[tuple[str, str]],
+        *,
+        max_phrases: int = 20,
+    ) -> list[tuple[list[str], list[tuple[str, str, str]]]]:
+        if not passages:
+            return []
+
+        per_doc_counts: list[Counter[str]] = []
+        display_map: dict[str, str] = {}
+        df: Counter[str] = Counter()
+
+        for title, text in passages:
+            combined = f"{title}\n{text}" if title.strip() else text
+            toks = _tokenize_terms(combined)
+            cands: Counter[str] = Counter()
+            for tok in toks:
+                low = tok.lower()
+                cands[low] += 1
+                display_map.setdefault(low, tok)
+            # Adjacent bigrams capture multi-word concepts ("Kestrel Syndrome", "Personalized PageRank")
+            for i in range(len(toks) - 1):
+                bg_disp = f"{toks[i]} {toks[i + 1]}"
+                bg_low = bg_disp.lower()
+                if len(bg_low) <= 64:
+                    cands[bg_low] += 1
+                    display_map.setdefault(bg_low, bg_disp)
+            per_doc_counts.append(cands)
+            for k in cands:
+                df[k] += 1
+
+        n_docs = len(passages)
+        results: list[tuple[list[str], list[tuple[str, str, str]]]] = []
+        for cands in per_doc_counts:
+            if not cands:
+                results.append(([], []))
+                continue
+            scored: list[tuple[float, str]] = []
+            for term, tf in cands.items():
+                doc_f = df[term]
+                # When indexing a multi-doc batch, suppress ubiquitous terms automatically via IDF
+                if n_docs >= 4 and (doc_f / n_docs) > 0.65:
+                    continue
+                idf = math.log((n_docs + 1.0) / (doc_f + 1.0)) + 1.0
+                # Mild preference for multi-word or longer specific terms over 3-letter tokens
+                len_factor = 1.0 + min(0.5, len(term) / 24.0)
+                scored.append((tf * idf * len_factor, term))
+            scored.sort(key=lambda x: (-x[0], x[1]))
+            phrases = [display_map[term] for _, term in scored[:max_phrases]]
+            results.append((phrases, []))
+        return results
+
+
+class OpenIEExtractor:
+    """Faithful HippoRAG 2 LLM OpenIE ``(subject, predicate, object)`` triple extractor (opt-in)."""
+
+    def __init__(self, command: Sequence[str] | None = None) -> None:
+        if command is not None:
+            self._command = tuple(command)
+        elif env_cmd := os.environ.get("PKG_ATLAS_OPENIE_CMD", "").strip():
+            self._command = tuple(shlex.split(env_cmd))
+        else:
+            self._command = ("claude", "-p", "--model", "haiku", "--tools", "")
+        self._fallback = StatisticalPhraseExtractor()
+
+    def extract_batch(
+        self,
+        passages: Sequence[tuple[str, str]],
+        *,
+        max_phrases: int = 20,
+    ) -> list[tuple[list[str], list[tuple[str, str, str]]]]:
+        out: list[tuple[list[str], list[tuple[str, str, str]]]] = []
+        for title, text in passages:
+            prompt = (
+                "Extract factual OpenIE triples from the passage below as JSON: "
+                '{"triples": [["subject", "predicate", "object"], ...]}. '
+                "Return ONLY valid JSON.\n\n"
+                f"Title: {title}\nPassage:\n{text[:2500]}"
+            )
+            try:
+                proc = subprocess.run(
+                    list(self._command),
+                    input=prompt,
+                    text=True,
+                    capture_output=True,
+                    timeout=30.0,
+                    check=True,
+                )
+                raw = proc.stdout.strip()
+                if raw.startswith("```"):
+                    lines = raw.splitlines()
+                    raw = "\n".join(lines[1:-1]).strip() if len(lines) >= 2 else raw
+                parsed = json.loads(raw)
+                triples: list[tuple[str, str, str]] = []
+                phrases: list[str] = []
+                seen: set[str] = set()
+                for item in parsed.get("triples") or []:
+                    if isinstance(item, list) and len(item) == 3:
+                        s, p, o = (str(item[0]).strip(), str(item[1]).strip(), str(item[2]).strip())
+                        if s and o:
+                            triples.append((s, p or "related_to", o))
+                            for ent in (s, o):
+                                if ent.lower() not in seen:
+                                    seen.add(ent.lower())
+                                    phrases.append(ent)
+                if phrases:
+                    out.append((phrases[:max_phrases], triples))
+                    continue
+            except Exception:
+                pass
+            out.append(self._fallback.extract_batch([(title, text)], max_phrases=max_phrases)[0])
+        return out
+
+
+def extract_phrases(title: str, text: str, *, max_phrases: int = 20) -> list[str]:
+    """Convenience single-passage wrapper around ``StatisticalPhraseExtractor``."""
+    return StatisticalPhraseExtractor().extract_batch([(title, text)], max_phrases=max_phrases)[0][0]
+
+
+def _select_phrase_extractor() -> PhraseExtractor:
+    if os.environ.get("PKG_ATLAS_OPENIE", "").strip().lower() in ("1", "true", "yes"):
+        return OpenIEExtractor()
+    return StatisticalPhraseExtractor()
 
 
 def _min_max_normalize(arr: np.ndarray) -> np.ndarray:
@@ -120,6 +210,7 @@ class HippoGraphStore:
         db_path: Path,
         *,
         embedder: EmbeddingProvider | None = None,
+        extractor: PhraseExtractor | None = None,
         synonym_threshold: float = 0.80,
         damping: float = 0.5,
         passage_node_weight: float = 0.05,
@@ -127,6 +218,7 @@ class HippoGraphStore:
         self._db_path = db_path
         self._lock = threading.RLock()
         self._embedder = embedder or select_embedding_provider()
+        self._extractor = extractor or _select_phrase_extractor()
         self._synonym_threshold = synonym_threshold
         self._damping = damping
         self._passage_node_weight = passage_node_weight
@@ -181,20 +273,23 @@ class HippoGraphStore:
         removed_paths: Iterable[str],
         inserted_passages: Sequence[tuple[int, str, str, str]],
     ) -> None:
-        """Incrementally update Passage <-> Phrase and Synonymy/Co-occurrence edges.
-
-        ``inserted_passages`` items are ``(chunk_id, rel_path, title, text)``.
-        """
+        """Incrementally update Passage <-> Phrase, OpenIE/co-occurrence, and Synonymy edges."""
         to_remove = set(removed_paths) | {rel for _, rel, _, _ in inserted_passages}
-        per_chunk_phrases: list[tuple[int, str, list[str]]] = []
-        unique_new_display: dict[str, str] = {}
+        extracted = self._extractor.extract_batch(
+            [(title, text) for _, _, title, text in inserted_passages],
+            max_phrases=20,
+        )
 
-        for cid, rel, title, text in inserted_passages:
-            phrases = extract_phrases(title, text)
-            if phrases:
-                per_chunk_phrases.append((cid, rel, phrases))
+        per_chunk: list[tuple[int, str, list[str], list[tuple[str, str, str]]]] = []
+        unique_new_display: dict[str, str] = {}
+        for (cid, rel, _, _), (phrases, triples) in zip(inserted_passages, extracted):
+            if phrases or triples:
+                per_chunk.append((cid, rel, phrases, triples))
                 for ph in phrases:
                     unique_new_display.setdefault(ph.lower(), ph)
+                for s, _, o in triples:
+                    unique_new_display.setdefault(s.lower(), s)
+                    unique_new_display.setdefault(o.lower(), o)
 
         with self._lock:
             for rel in to_remove:
@@ -203,11 +298,10 @@ class HippoGraphStore:
                     (source, rel),
                 )
 
-            if not per_chunk_phrases:
+            if not per_chunk:
                 self._conn.commit()
                 return
 
-            # Lookup existing phrase IDs
             existing_map: dict[str, int] = {}
             all_keys = list(unique_new_display.keys())
             for start in range(0, len(all_keys), 200):
@@ -244,34 +338,39 @@ class HippoGraphStore:
                         if row:
                             existing_map[k] = int(row["id"])
 
-            # Insert Passage <-> Phrase links + within-passage Phrase <-> Phrase co-occurrence edges
             pp_rows: list[tuple[int, str, str, int]] = []
-            cooc_counts: dict[tuple[int, int], int] = defaultdict(int)
-            for cid, rel, phrases in per_chunk_phrases:
+            rel_edges: dict[tuple[int, int, str], float] = defaultdict(float)
+            for cid, rel, phrases, triples in per_chunk:
                 pids = [existing_map[ph.lower()] for ph in phrases if ph.lower() in existing_map]
                 for pid in pids:
                     pp_rows.append((cid, source, rel, pid))
-                # Connect co-occurring concepts inside the same passage (capped to avoid dense cliques)
-                capped = pids[:12]
-                for i in range(len(capped)):
-                    for j in range(i + 1, len(capped)):
-                        a, b = (capped[i], capped[j]) if capped[i] < capped[j] else (capped[j], capped[i])
-                        if a != b:
-                            cooc_counts[(a, b)] += 1
+                if triples:
+                    for s, _, o in triples:
+                        ps = existing_map.get(s.lower())
+                        po = existing_map.get(o.lower())
+                        if ps and po and ps != po:
+                            a, b = (ps, po) if ps < po else (po, ps)
+                            rel_edges[(a, b, "openie")] += 1.5
+                else:
+                    capped = pids[:10]
+                    for i in range(len(capped)):
+                        for j in range(i + 1, len(capped)):
+                            a, b = (capped[i], capped[j]) if capped[i] < capped[j] else (capped[j], capped[i])
+                            if a != b:
+                                rel_edges[(a, b, "cooccur")] += 1.0
 
             if pp_rows:
                 self._conn.executemany(
                     "INSERT OR IGNORE INTO hg_passage_phrases(chunk_id, source, rel_path, phrase_id) VALUES (?, ?, ?, ?)",
                     pp_rows,
                 )
-            if cooc_counts:
+            if rel_edges:
                 self._conn.executemany(
-                    "INSERT INTO hg_phrase_edges(p1, p2, edge_type, weight) VALUES (?, ?, 'cooccur', ?) "
+                    "INSERT INTO hg_phrase_edges(p1, p2, edge_type, weight) VALUES (?, ?, ?, ?) "
                     "ON CONFLICT(p1, p2, edge_type) DO UPDATE SET weight = weight + excluded.weight",
-                    [(a, b, float(w)) for (a, b), w in cooc_counts.items()],
+                    [(a, b, et, float(w)) for (a, b, et), w in rel_edges.items()],
                 )
 
-            # Incremental HippoRAG 2 synonymy edges (cosine >= synonym_threshold) for newly added phrases
             if new_phrase_ids and new_vecs is not None and new_vecs.shape[0] > 0:
                 self._add_incremental_synonymy_edges(new_phrase_ids, new_vecs)
 
@@ -294,7 +393,6 @@ class HippoGraphStore:
             if row_i >= sims.shape[0]:
                 break
             hit_cols = np.where(sims[row_i] >= thresh)[0]
-            # Keep top 8 strongest synonyms per new phrase
             if hit_cols.size > 8:
                 order = np.argsort(sims[row_i, hit_cols])[::-1][:8]
                 hit_cols = hit_cols[order]
@@ -319,7 +417,7 @@ class HippoGraphStore:
         limit: int = 10,
         link_top_k: int = 15,
     ) -> tuple[int, list[DocHit]]:
-        """Run exact HippoRAG 2 Dual-Node Undirected Personalized PageRank over Passages + Phrases."""
+        """Run HippoRAG 2 Dual-Node Undirected Personalized PageRank over Passages + Phrases."""
         clauses: list[str] = ["1=1"]
         params: list[object] = []
         if source:
@@ -344,7 +442,6 @@ class HippoGraphStore:
             chunk_by_id = {int(r["id"]): r for r in chunk_rows}
             chunk_ids = sorted(chunk_by_id.keys())
 
-            # Load Passage <-> Phrase links restricted to active chunks
             pp_rows: list[sqlite3.Row] = []
             for start in range(0, len(chunk_ids), 400):
                 batch = chunk_ids[start : start + 400]
@@ -370,7 +467,6 @@ class HippoGraphStore:
                         ).fetchall()
                     )
 
-            # Load Phrase <-> Phrase edges (co-occurrence + synonymy) among active phrases
             pe_rows: list[sqlite3.Row] = []
             if phrase_ids_set:
                 pids_list = sorted(phrase_ids_set)
@@ -384,15 +480,13 @@ class HippoGraphStore:
                         ).fetchall()
                     )
 
-        # Build vertex space: [0 .. n_passages-1] = Passages, [n_passages .. total-1] = Phrases
         n_passages = len(chunk_ids)
         p_idx_map = {cid: i for i, cid in enumerate(chunk_ids)}
-        active_phrases = [r for r in phrase_rows]
+        active_phrases = list(phrase_rows)
         n_phrases = len(active_phrases)
         ph_idx_map = {int(r["id"]): n_passages + i for i, r in enumerate(active_phrases)}
         n_total = n_passages + n_phrases
 
-        # Build undirected adjacency list (HippoRAG 2: directed=False)
         adj: list[dict[int, float]] = [{} for _ in range(n_total)]
         phrase_doc_freq: dict[int, int] = defaultdict(int)
         for r in pp_rows:
@@ -410,17 +504,17 @@ class HippoGraphStore:
             if p1 in ph_idx_map and p2 in ph_idx_map:
                 u = ph_idx_map[p1]
                 v = ph_idx_map[p2]
-                w = float(r["weight"]) * (1.2 if r["edge_type"] == "synonym" else 0.6)
+                mult = 1.4 if r["edge_type"] == "openie" else (1.2 if r["edge_type"] == "synonym" else 0.5)
+                w = float(r["weight"]) * mult
                 adj[u][v] = adj[u].get(v, 0.0) + w
                 adj[v][u] = adj[v].get(u, 0.0) + w
 
-        # Compute query vector
         q_vec = self._embedder.embed_query(query)
         dim = self._embedder.dim
         q_low = query.lower()
-        q_phrases_low = {ph.lower() for ph in extract_phrases("", query)}
+        q_tokens = {t.lower() for t in _tokenize_terms(query)}
 
-        # 1. Phrase seed weights (HippoRAG 2: dense sim + exact phrase match, damped by 1 / doc_freq)
+        # 1. Phrase seed weights: dense similarity + exact match, damped by 1 / doc_freq (HippoRAG 2 L2065)
         phrase_weights = np.zeros(n_total, dtype=np.float64)
         if active_phrases:
             ph_sims = np.zeros(n_phrases, dtype=np.float64)
@@ -430,8 +524,7 @@ class HippoGraphStore:
                 if blob and r["embedder"] == self._embedder.name and int(r["dim"]) == dim:
                     sim = max(0.0, float(np.dot(q_vec, unpack_vector(blob, dim))))
                 nk = str(r["norm_key"])
-                # Boost exact phrase mention inside query
-                if nk in q_low or nk in q_phrases_low:
+                if nk in q_low or nk in q_tokens:
                     sim += 0.85
                 ph_sims[i] = sim
 
@@ -443,10 +536,12 @@ class HippoGraphStore:
                     continue
                 pid = int(active_phrases[int(idx)]["id"])
                 df = max(1, phrase_doc_freq.get(pid, 1))
-                # Exact HippoRAG 2 inverse-chunk-frequency dampening (HippoRAG.py L2065)
+                # Automatic corpus-level hub suppression (zero hardcoded stop words)
+                if n_passages >= 6 and (df / n_passages) > 0.5:
+                    continue
                 phrase_weights[ph_idx_map[pid]] = s / float(df)
 
-        # 2. Passage seed weights (HippoRAG 2: min-max normalized dense score * passage_node_weight=0.05)
+        # 2. Passage seed weights: min-max normalized dense score * passage_node_weight (0.05)
         passage_weights = np.zeros(n_total, dtype=np.float64)
         raw_p_sims = np.zeros(n_passages, dtype=np.float64)
         for i, cid in enumerate(chunk_ids):

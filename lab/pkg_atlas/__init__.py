@@ -6,7 +6,13 @@ symbol tables.
 """
 
 from lab.pkg_atlas.codegraph import CodeGraphStore, analyze_file_ast
-from lab.pkg_atlas.hippograph import HippoGraphStore, extract_phrases
+from lab.pkg_atlas.hippograph import (
+    HippoGraphStore,
+    OpenIEExtractor,
+    PhraseExtractor,
+    StatisticalPhraseExtractor,
+    extract_phrases,
+)
 from lab.pkg_atlas.indexer import PackageAtlas, get_atlas
 from lab.pkg_atlas.memory import AgentMemoryStore
 from lab.pkg_atlas.models import (
@@ -72,17 +78,20 @@ __all__ = [
     "ModuleSpec",
     "ModuleSummary",
     "ModulesResult",
+    "OpenIEExtractor",
     "OracleCitation",
     "OracleResult",
     "PackageAtlas",
     "PackageIndex",
     "PackageOverview",
     "PackagesResult",
+    "PhraseExtractor",
     "RepoMapEntry",
     "RepoMapResult",
     "SearchHit",
     "SearchResult",
     "SourceResult",
+    "StatisticalPhraseExtractor",
     "SymbolSpec",
     "analyze_file_ast",
     "decompose_question",

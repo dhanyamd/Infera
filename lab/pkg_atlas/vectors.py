@@ -24,30 +24,6 @@ _CAMEL_RE = re.compile(r"[A-Z]+(?=[A-Z][a-z]|\d|\b)|[A-Z]?[a-z]+|\d+")
 _WORD_RE = re.compile(r"[a-zA-Z0-9_]+")
 _USER_AGENT = "pkg-atlas/0.2 (https://github.com/dhanyamd/Infera)"
 
-# Lightweight domain concept expansion so offline semantic queries bridge
-# common engineering synonyms (e.g. "auth" <-> "authentication" <-> "token").
-_CONCEPT_GROUPS: tuple[tuple[str, ...], ...] = (
-    ("auth", "authenticate", "authentication", "login", "jwt", "token", "oauth", "credential"),
-    ("db", "database", "sql", "sqlite", "postgres", "query", "schema", "migration"),
-    ("cache", "memoize", "ttl", "lru", "store", "persist", "checkpoint"),
-    ("err", "error", "exception", "fail", "failure", "crash", "traceback", "timeout"),
-    ("cfg", "config", "configuration", "settings", "option", "override", "param", "parameter"),
-    ("opt", "optimize", "optimizer", "muon", "adam", "adamw", "sgd", "gradient", "lr"),
-    ("quant", "quantize", "quantization", "int8", "int4", "fp8", "bf16", "scale"),
-    ("eval", "evaluate", "evaluation", "benchmark", "metric", "score", "verifier", "judge", "rubric"),
-    ("async", "await", "concurrent", "parallel", "thread", "worker", "pool", "lock"),
-    ("graph", "node", "edge", "caller", "callee", "dependency", "import", "impact"),
-    ("embed", "embedding", "vector", "semantic", "cosine", "rerank", "retrieval", "search"),
-    ("test", "pytest", "assert", "fixture", "mock", "regression", "unit"),
-    ("http", "api", "endpoint", "route", "rest", "openapi", "swagger", "request", "response"),
-)
-
-_SYNONYM_CANONICAL: dict[str, str] = {}
-for _idx, _group in enumerate(_CONCEPT_GROUPS):
-    _canon = f"__concept_{_idx}"
-    for _word in _group:
-        _SYNONYM_CANONICAL[_word] = _canon
-
 
 def split_code_tokens(text: str) -> list[str]:
     """Split text/code into normalized lowercase sub-tokens (CamelCase + snake_case)."""
@@ -115,17 +91,13 @@ class LocalSemanticHashEmbedder:
         if not tokens:
             return vec
 
-        # 1. Exact & split sub-tokens + concept folding + prefix stems
+        # 1. Exact & split sub-tokens + prefix stems (zero hardcoded word lists)
         for tok in tokens:
             idx, sign = _hash_slot(f"w:{tok}", self._dim)
             vec[idx] += sign * 2.0
             if len(tok) >= 5:
                 s_idx, s_sign = _hash_slot(f"p:{tok[:5]}", self._dim)
                 vec[s_idx] += s_sign * 0.9
-            canon = _SYNONYM_CANONICAL.get(tok)
-            if canon:
-                c_idx, c_sign = _hash_slot(f"c:{canon}", self._dim)
-                vec[c_idx] += c_sign * 1.4
 
         # 2. Token bigrams (phrase structure)
         for i in range(len(tokens) - 1):

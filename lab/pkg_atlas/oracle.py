@@ -24,11 +24,6 @@ if TYPE_CHECKING:
 
 _USER_AGENT = "pkg-atlas/0.2 (https://github.com/dhanyamd/Infera)"
 _IDENT_RE = re.compile(r"`([a-zA-Z_][a-zA-Z0-9_.:/-]*)`|\b([a-zA-Z_][a-zA-Z0-9_]{2,}(?:_[a-zA-Z0-9]+)+|[A-Z][a-z]+[A-Z][a-zA-Z0-9]+)\b")
-_STOP = frozenset({
-    "how", "does", "what", "where", "when", "why", "which", "with", "from", "into",
-    "this", "that", "these", "those", "have", "about", "between", "work", "works",
-    "using", "used", "should", "could", "would", "there", "their", "then", "than",
-})
 
 
 def decompose_question(question: str) -> tuple[list[str], list[str]]:
@@ -45,16 +40,17 @@ def decompose_question(question: str) -> tuple[list[str], list[str]]:
         if cand and cand not in symbols:
             symbols.append(cand)
 
-    # Split multi-clause questions on "and", "vs", "compared to", "?"
+    # Split multi-clause questions on punctuation or comparison separators
     clauses = [c.strip() for c in re.split(r"\b(?:vs\.?|versus|compared to)\b|\?|;", clean, flags=re.I) if len(c.strip()) >= 8]
     for cl in clauses:
         if cl != clean and cl not in sub_queries:
             sub_queries.append(cl)
 
-    # Add a distilled keyword-only sub-query for high-recall retrieval
-    kws = [t for t in split_code_tokens(clean) if len(t) >= 3 and t not in _STOP]
-    if len(kws) >= 2:
-        distilled = " ".join(dict.fromkeys(kws[:8]))
+    # Add a distilled keyword sub-query prioritizing longer / more specific tokens (zero hardcoded stop words)
+    uniq_toks = list(dict.fromkeys(t for t in split_code_tokens(clean) if len(t) >= 4))
+    if len(uniq_toks) >= 2:
+        ranked = sorted(uniq_toks, key=lambda t: (-len(t), uniq_toks.index(t)))[:8]
+        distilled = " ".join(ranked)
         if distilled.lower() != clean.lower():
             sub_queries.append(distilled)
 

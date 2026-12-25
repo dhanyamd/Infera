@@ -72,16 +72,6 @@ _IMPORT_NODE_TYPES: set[str] = {
     "import_declaration",
 }
 
-_BUILTIN_SKIP: frozenset[str] = frozenset({
-    "len", "str", "int", "float", "bool", "dict", "list", "set", "tuple", "print",
-    "range", "enumerate", "zip", "min", "max", "sum", "any", "all", "sorted",
-    "isinstance", "issubclass", "getattr", "setattr", "hasattr", "type", "super",
-    "open", "repr", "format", "append", "extend", "get", "items", "keys", "values",
-    "pop", "update", "strip", "split", "join", "replace", "lower", "upper", "startswith",
-    "endswith", "encode", "decode", "read", "write", "close", "add", "remove", "clear",
-    "copy", "push", "map", "filter", "forEach", "toString", "valueOf", "log",
-})
-
 _FALLBACK_DEF_RE = re.compile(
     r"^\s*(?:export\s+)?(?:pub\s+)?(?:async\s+)?(?:def|class|fn|func|struct|trait|interface|type)\s+([a-zA-Z_][a-zA-Z0-9_]*)",
     re.MULTILINE,
@@ -245,7 +235,7 @@ def _extract_call_expr(src_bytes: bytes, node: object) -> tuple[str, str]:
     if not parts:
         return "", ""
     target = parts[-1]
-    if not re.match(r"^[a-zA-Z_][a-zA-Z0-9_]*$", target) or target in _BUILTIN_SKIP or len(target) < 2:
+    if not re.match(r"^[a-zA-Z_][a-zA-Z0-9_]*$", target) or len(target) < 2:
         return "", ""
     prefix = ".".join(parts[:-1]) if len(parts) > 1 else ""
     return prefix, target
@@ -345,16 +335,15 @@ def analyze_file_ast(
                     sc = node.child_by_field_name("superclasses") or node.child_by_field_name("superclass")  # type: ignore[attr-defined]
                     if sc is not None:
                         for base_tok in re.findall(r"\b[A-Za-z_][A-Za-z0-9_]*\b", _node_text(src_bytes, sc)):
-                            if base_tok not in {"object", "Protocol", "BaseModel", "ABC", "Exception"}:
-                                qual_mod, orig = sym_aliases.get(base_tok, ("", base_tok))
-                                conf: Literal["resolved", "same_file", "name_match"] = (
-                                    "resolved" if qual_mod else ("same_file" if orig in local_defs else "name_match")
-                                )
-                                edges.append(CodeEdge(
-                                    source=source, rel_path=rel_path, src_symbol=qual,
-                                    dst_name=orig, dst_qualifier=qual_mod or (file_mod if conf == "same_file" else ""),
-                                    edge_kind="inherits", lineno=start_ln, confidence=conf,
-                                ))
+                            qual_mod, orig = sym_aliases.get(base_tok, ("", base_tok))
+                            conf: Literal["resolved", "same_file", "name_match"] = (
+                                "resolved" if qual_mod else ("same_file" if orig in local_defs else "name_match")
+                            )
+                            edges.append(CodeEdge(
+                                source=source, rel_path=rel_path, src_symbol=qual,
+                                dst_name=orig, dst_qualifier=qual_mod or (file_mod if conf == "same_file" else ""),
+                                edge_kind="inherits", lineno=start_ln, confidence=conf,
+                            ))
                 span = end_ln - start_ln + 1
                 if span <= 140 or not scope_stack:
                     slice_end = min(end_ln, start_ln + 139) if span > 140 else end_ln
@@ -657,7 +646,8 @@ class CodeGraphStore:
 
             callee_rows = self._conn.execute(
                 f"SELECT * FROM cg_edges WHERE (lower(src_symbol) = ? OR lower(src_symbol) LIKE ?){sc_sql} "
-                "ORDER BY edge_kind, lineno LIMIT ?",
+                "ORDER BY CASE WHEN EXISTS (SELECT 1 FROM cg_nodes n WHERE lower(n.name) = lower(cg_edges.dst_name)) "
+                "THEN 0 ELSE 1 END, edge_kind, lineno LIMIT ?",
                 [full_low, f"%.{short}", *sc_params, limit],
             ).fetchall()
             callees = [
