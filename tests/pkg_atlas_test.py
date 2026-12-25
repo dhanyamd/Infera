@@ -479,10 +479,10 @@ paths:
     kinds = {item.kind for item in ing.indexed}
     assert {"local", "openapi", "vault"} <= kinds
 
-    # 2. Hybrid Vector + BM25 + Rerank search (conceptual query bridges "oauth login credential" -> verify_jwt_token)
+    # 2. Hybrid Neural Vector + BM25 + Cross-Encoder Rerank search (true semantic query -> verify_jwt_token)
     hres = atlas.search_docs("oauth login credential verification", mode="hybrid", limit=5)
     assert hres.mode == "hybrid"
-    assert hres.embedding_provider.startswith("local-hash-")
+    assert hres.embedding_provider.startswith(("torch:", "voyage:", "openai:", "gemini:", "local-hash-"))
     assert any("auth.py" in h.rel_path for h in hres.hits)
 
     # OpenAPI & Vault hits are searchable via hybrid search
@@ -679,6 +679,125 @@ paths:
     )
     edge_types = {
         r["edge_type"]
-        for r in openie_store._conn.execute("SELECT edge_type FROM hg_phrase_edges").fetchall()
+        for r in openie_store._conn.execute("SELECT edge_type FROM hg_chunk_edges").fetchall()
     }
     assert "openie" in edge_types
+
+
+def test_audit_regressions_edge_stability_backfill_oracle_balance_go_java_and_dynamic_bert(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Regression suite for every bug caught in the full pkg_atlas audit."""
+    import torch
+
+    from lab.pkg_atlas.codegraph import analyze_file_ast
+    from lab.pkg_atlas.hippograph import HippoGraphStore
+    from lab.pkg_atlas.models import OracleCitation
+    from lab.pkg_atlas.oracle import _balance_citations_by_origin
+    from lab.pkg_atlas.sources import SourceLibrary
+    from lab.pkg_atlas.vectors import LocalSemanticHashEmbedder, _bert_encoder_forward
+
+    # 1. HippoRAG-2 re-index edge weight stability (no inflation on repeated edits) + emptied file cleanup
+    db = tmp_path / "hippo_reg.sqlite"
+    emb16 = LocalSemanticHashEmbedder(dim=16)
+    hstore = HippoGraphStore(db, embedder=emb16)
+    for _ in range(3):
+        hstore.index_passages(
+            source="notes",
+            removed_paths=("a.md",),
+            inserted_passages=[(1, "a.md", "Alpha", "Kestrel Syndrome links Zephronase-4 and Veloxir-9.")],
+        )
+    max_w = hstore._conn.execute("SELECT MAX(weight) FROM hg_chunk_edges WHERE source = 'notes'").fetchone()[0]
+    assert float(max_w) == 1.0  # Did NOT inflate to 3.0 across 3 re-indexes
+
+    # Emptying a file cleanly removes its phrases and edges
+    hstore.index_passages(source="notes", removed_paths=("a.md",), inserted_passages=[])
+    assert hstore._conn.execute("SELECT COUNT(*) FROM hg_passage_phrases WHERE source = 'notes'").fetchone()[0] == 0
+    assert hstore._conn.execute("SELECT COUNT(*) FROM hg_chunk_edges WHERE source = 'notes'").fetchone()[0] == 0
+
+    # 2. HippoRAG-2 embedder-switch automatic backfill (dim 16 -> dim 32)
+    hstore.index_passages(
+        source="notes",
+        removed_paths=(),
+        inserted_passages=[(2, "b.md", "Beta", "Zephronase-4 modulates synaptic plasticity.")],
+    )
+    emb32 = LocalSemanticHashEmbedder(dim=32)
+    hstore_upgraded = HippoGraphStore(db, embedder=emb32)
+    rows_before = hstore_upgraded._conn.execute("SELECT * FROM hg_phrases").fetchall()
+    assert all(int(r["dim"]) == 16 for r in rows_before)
+    assert hstore_upgraded._backfill_phrase_vectors(rows_before) is True
+    rows_after = hstore_upgraded._conn.execute("SELECT * FROM hg_phrases").fetchall()
+    assert all(int(r["dim"]) == 32 and r["embedder"] == "local-hash-32" for r in rows_after)
+
+    # 3. Balanced per-origin Oracle citation selection (high-scale code_symbol cannot evict code_graph/web/memory)
+    mixed = [
+        *[OracleCitation(cite_id=f"S{i}", origin="code_symbol", source="pkg", location=f"m.f{i}", score=100.0 - i) for i in range(10)],
+        OracleCitation(cite_id="G1", origin="code_graph", source="codegraph", location="verify", score=1.0),
+        OracleCitation(cite_id="W1", origin="web", source="wesearch", location="https://example.com", score=0.75),
+        OracleCitation(cite_id="M1", origin="memory", source="proj/fact", location="mem#1", score=1.2),
+    ]
+    balanced = _balance_citations_by_origin(mixed, limit=6)
+    kept_origins = {c.origin for c in balanced}
+    assert {"code_symbol", "code_graph", "web", "memory"} <= kept_origins
+
+    # 4. Go & Java import-aware qualifier resolution
+    go_code = 'package main\n\nimport (\n    auth "github.com/acme/svc/auth"\n)\n\nfunc run() {\n    auth.Verify()\n}\n'
+    _, go_edges, _ = analyze_file_ast(source="go_app", rel_path="main.go", abs_path="/tmp/main.go", text=go_code)
+    assert any(e.edge_kind == "calls" and e.dst_name == "Verify" and "auth" in e.dst_qualifier and e.confidence == "resolved" for e in go_edges)
+
+    java_code = "import com.acme.security.TokenGuard;\nclass App { void go() { TokenGuard.check(); } }\n"
+    _, java_edges, _ = analyze_file_ast(source="java_app", rel_path="App.java", abs_path="/tmp/App.java", text=java_code)
+    assert any(e.edge_kind == "calls" and e.dst_name == "check" and "TokenGuard" in e.dst_qualifier and e.confidence == "resolved" for e in java_edges)
+
+    # 5. Fast mtime-first sync skips opening/sniffing unchanged files
+    monkeypatch.setenv("PKG_ATLAS_EMBEDDER", "hash")
+    monkeypatch.setenv("PKG_ATLAS_RERANKER", "lexical")
+    src_dir = tmp_path / "sync_repo"
+    src_dir.mkdir()
+    (src_dir / "mod.py").write_text("def hello():\n    return 42\n", encoding="utf-8")
+    lib = SourceLibrary(cache_root=tmp_path / "c", store_path=tmp_path / "s.sqlite")
+    lib.register_local_tree("sync_repo", src_dir)
+    import lab.pkg_atlas.sources as src_mod
+    calls = 0
+    orig_check = src_mod._is_indexable_text_file
+
+    def _counting_check(p: Path) -> bool:
+        nonlocal calls
+        calls += 1
+        return orig_check(p)
+
+    monkeypatch.setattr(src_mod, "_is_indexable_text_file", _counting_check)
+    lib.sync_local_sources()
+    assert calls == 0  # Unchanged mtime+size skipped BEFORE opening file!
+
+    # 6. Dynamic config-driven BERT forward pass (arbitrary non-384 hidden_size=32, 4 heads, 2 layers)
+    cfg = {"hidden_size": 32, "num_attention_heads": 4, "num_hidden_layers": 2, "layer_norm_eps": 1e-12}
+    sd: dict[str, object] = {
+        "bert.embeddings.word_embeddings.weight": torch.randn(50, 32),
+        "bert.embeddings.position_embeddings.weight": torch.randn(16, 32),
+        "bert.embeddings.token_type_embeddings.weight": torch.randn(2, 32),
+        "bert.embeddings.LayerNorm.weight": torch.ones(32),
+        "bert.embeddings.LayerNorm.bias": torch.zeros(32),
+    }
+    for li in range(2):
+        p = f"bert.encoder.layer.{li}"
+        for nm in ("attention.self.query", "attention.self.key", "attention.self.value", "attention.output.dense"):
+            sd[f"{p}.{nm}.weight"] = torch.randn(32, 32) * 0.02
+            sd[f"{p}.{nm}.bias"] = torch.zeros(32)
+        sd[f"{p}.attention.output.LayerNorm.weight"] = torch.ones(32)
+        sd[f"{p}.attention.output.LayerNorm.bias"] = torch.zeros(32)
+        sd[f"{p}.intermediate.dense.weight"] = torch.randn(64, 32) * 0.02
+        sd[f"{p}.intermediate.dense.bias"] = torch.zeros(64)
+        sd[f"{p}.output.dense.weight"] = torch.randn(32, 64) * 0.02
+        sd[f"{p}.output.dense.bias"] = torch.zeros(32)
+        sd[f"{p}.output.LayerNorm.weight"] = torch.ones(32)
+        sd[f"{p}.output.LayerNorm.bias"] = torch.zeros(32)
+    out = _bert_encoder_forward(
+        torch.tensor([[1, 2, 3, 4]]),
+        torch.tensor([[1.0, 1.0, 1.0, 1.0]]),
+        torch.tensor([[0, 0, 0, 0]]),
+        cfg=cfg,
+        sd=sd,
+    )
+    assert tuple(out.shape) == (1, 4, 32)

@@ -1,21 +1,24 @@
-"""Multi-hop deep research (``Oracle``) over code, call-graph, hybrid docs, memory, and optional web.
+"""Multi-hop deep research (``Oracle``) over code, call-graph, hybrid docs, HippoRAG-2, memory, and web.
 
 Decomposes a complex engineering or research question into focused sub-queries,
-retrieves evidence across all local indexes + code dependency graph + persistent
-cross-agent memory + optional live web search (``EXA_API_KEY``, ``TAVILY_API_KEY``,
-or built-in ``wesearch``), deduplicates, and returns an exact line-cited evidence
-tree (with optional grounded synthesis via a local CLI LLM).
+retrieves evidence across all local indexes + HippoRAG-2 associative PPR + code
+dependency graph + persistent cross-agent memory + optional live web search
+(``EXA_API_KEY``, ``TAVILY_API_KEY``, or built-in ``wesearch``), balances citations
+across evidence origins using rank-calibrated interleaving (never letting raw score
+scale differences evict graph/web/memory evidence), and optionally synthesizes a
+cited answer via any configured LLM provider (``lab.pkg_atlas.llm``).
 """
 
 from __future__ import annotations
 
 import os
 import re
-import subprocess
+from collections import defaultdict
 from typing import TYPE_CHECKING, Sequence
 
 import httpx2
 
+from lab.pkg_atlas.llm import call_llm
 from lab.pkg_atlas.models import OracleCitation, OracleResult
 from lab.pkg_atlas.vectors import split_code_tokens
 
@@ -33,20 +36,17 @@ def decompose_question(question: str) -> tuple[list[str], list[str]]:
         return [], []
     sub_queries: list[str] = [clean]
 
-    # Extract explicit backticked or CamelCase/snake_case code identifiers
     symbols: list[str] = []
     for m in _IDENT_RE.finditer(clean):
         cand = (m.group(1) or m.group(2) or "").strip()
         if cand and cand not in symbols:
             symbols.append(cand)
 
-    # Split multi-clause questions on punctuation or comparison separators
     clauses = [c.strip() for c in re.split(r"\b(?:vs\.?|versus|compared to)\b|\?|;", clean, flags=re.I) if len(c.strip()) >= 8]
     for cl in clauses:
         if cl != clean and cl not in sub_queries:
             sub_queries.append(cl)
 
-    # Add a distilled keyword sub-query prioritizing longer / more specific tokens (zero hardcoded stop words)
     uniq_toks = list(dict.fromkeys(t for t in split_code_tokens(clean) if len(t) >= 4))
     if len(uniq_toks) >= 2:
         ranked = sorted(uniq_toks, key=lambda t: (-len(t), uniq_toks.index(t)))[:8]
@@ -59,7 +59,6 @@ def decompose_question(question: str) -> tuple[list[str], list[str]]:
 
 def _web_search_fallback(query: str, *, limit: int = 5) -> tuple[str, list[OracleCitation], str]:
     """Run optional live web search via Exa, Tavily, or built-in ``wesearch``."""
-    # 1. Exa API (EXA_API_KEY)
     if exa_key := os.environ.get("EXA_API_KEY", "").strip():
         try:
             with httpx2.Client(timeout=20.0) as client:
@@ -83,10 +82,9 @@ def _web_search_fallback(query: str, *, limit: int = 5) -> tuple[str, list[Oracl
                         snippet=f"{title}\n{text}".strip(),
                     ))
                 return "exa", cites, ""
-        except BaseException as exc:
+        except Exception as exc:
             return "exa", [], f"Exa error: {type(exc).__name__}: {exc}"
 
-    # 2. Tavily API (TAVILY_API_KEY)
     if tav_key := os.environ.get("TAVILY_API_KEY", "").strip():
         try:
             with httpx2.Client(timeout=20.0) as client:
@@ -110,10 +108,9 @@ def _web_search_fallback(query: str, *, limit: int = 5) -> tuple[str, list[Oracl
                         snippet=f"{title}\n{text}".strip(),
                     ))
                 return "tavily", cites, ""
-        except BaseException as exc:
+        except Exception as exc:
             return "tavily", [], f"Tavily error: {type(exc).__name__}: {exc}"
 
-    # 3. Built-in wesearch web search (zero API key!)
     try:
         from wesearch.web import search_web
         res = search_web(query, max_results=limit)
@@ -133,33 +130,57 @@ def _web_search_fallback(query: str, *, limit: int = 5) -> tuple[str, list[Oracl
                     snippet=f"{title}\n{snip}".strip(),
                 ))
         return "wesearch", cites, ""
-    except BaseException as exc:
+    except Exception as exc:
         return "none", [], f"Web fallback unavailable: {type(exc).__name__}: {exc}"
 
 
-def _synthesize_with_cli(question: str, citations: Sequence[OracleCitation]) -> tuple[str, str]:
-    """Optional grounded synthesis via local ``claude`` CLI (only when ``synthesize=True``)."""
+def _balance_citations_by_origin(citations: Sequence[OracleCitation], limit: int) -> list[OracleCitation]:
+    """Select up to ``limit`` citations via round-robin across evidence origins.
+
+    Each origin uses its own incompatible scoring scale (AST symbols ~10-100, PPR ~5-40,
+    hybrid docs ~1-10, code graph = 1.0, web = 0.75). Sorting within each origin and
+    interleaving round-robin ensures every evidence channel with hits stays represented.
+    """
+    if not citations:
+        return []
+    buckets: dict[str, list[OracleCitation]] = defaultdict(list)
+    for c in citations:
+        buckets[c.origin].append(c)
+    for items in buckets.values():
+        items.sort(key=lambda c: -c.score)
+
+    origin_order = ("hybrid_doc", "hippo_ppr", "code_graph", "code_symbol", "memory", "web")
+    active_keys = [k for k in origin_order if k in buckets] + [k for k in buckets if k not in origin_order]
+
+    selected: list[OracleCitation] = []
+    idx = 0
+    while len(selected) < limit:
+        added_any = False
+        for key in active_keys:
+            items = buckets[key]
+            if idx < len(items):
+                selected.append(items[idx])
+                added_any = True
+                if len(selected) >= limit:
+                    break
+        if not added_any:
+            break
+        idx += 1
+    return selected
+
+
+def _synthesize_grounded(question: str, citations: Sequence[OracleCitation]) -> tuple[str, str]:
+    """Optional grounded synthesis via any configured LLM provider (``lab.pkg_atlas.llm``)."""
     evidence = "\n\n".join(
         f"[{c.cite_id}] ({c.origin} | {c.source} | {c.location})\n{c.snippet[:600]}"
         for c in citations[:12]
     )
     prompt = (
-        "Answer the engineering question below strictly using the cited evidence. "
-        "Cite sources inline as [C1], [G1], [M1], [W1]. State clearly if evidence is incomplete.\n\n"
+        "Answer the question below strictly using the cited evidence. "
+        "Cite sources inline as [C1], [H1], [G1], [M1], [W1]. State clearly if evidence is incomplete.\n\n"
         f"Question: {question}\n\nEvidence:\n{evidence}"
     )
-    try:
-        proc = subprocess.run(
-            ["claude", "-p", "--model", "haiku", "--tools", ""],
-            input=prompt,
-            text=True,
-            capture_output=True,
-            timeout=45.0,
-            check=True,
-        )
-        return proc.stdout.strip(), ""
-    except BaseException as exc:
-        return "", f"Synthesis skipped: {type(exc).__name__}: {exc}"
+    return call_llm(prompt, cmd_env="PKG_ATLAS_SYNTH_CMD", timeout=45.0)
 
 
 def run_oracle(
@@ -173,7 +194,7 @@ def run_oracle(
     synthesize: bool = False,
     limit: int = 12,
 ) -> OracleResult:
-    """Execute multi-hop grounded retrieval across AST, Hybrid Docs, CodeGraph, Memory, and Web."""
+    """Execute multi-hop grounded retrieval across AST, Hybrid Docs, HippoRAG-2, CodeGraph, Memory, and Web."""
     errors: dict[str, str] = {}
     if sources:
         ing = atlas.index_sources(sources)
@@ -205,7 +226,7 @@ def run_oracle(
                 snippet=f"{h.kind} {h.qualname}{h.signature} — {h.summary}".strip(),
             ))
 
-    # Hop 2: Hybrid (BM25 + Dense Vector + RRF + Rerank) across all indexed repos/packages/papers/OpenAPI/HF/vaults
+    # Hop 2: Hybrid (BM25 + Dense Vector + RRF + Cross-Encoder Rerank)
     doc_idx = 0
     for sq in sub_queries:
         dres = atlas.search_docs(query=sq, mode="hybrid", limit=max(5, limit // 2), scope=scope)
@@ -223,13 +244,12 @@ def run_oracle(
                 score=h.score,
                 snippet=f"{h.title}\n{h.snippet}".strip(),
             ))
-            # Extract symbol hints from AST titles (e.g. "function foo")
             if " " in h.title:
                 tail = h.title.split()[-1]
                 if tail and tail not in related_symbols and len(related_symbols) < 10:
                     related_symbols.append(tail)
 
-    # Hop 2b: HippoRAG 2 Dual-Node Associative PPR (surfaces multi-hop bridge passages with zero lexical overlap!)
+    # Hop 2b: HippoRAG 2 Dual-Node Associative PPR (multi-hop bridges with zero lexical overlap)
     hippo_res = atlas.search_docs(query=question, mode="hippo", limit=max(4, limit // 2), scope=scope)
     hippo_idx = 0
     for h in hippo_res.hits:
@@ -247,7 +267,7 @@ def run_oracle(
             snippet=f"{h.title}\n{h.snippet}".strip(),
         ))
 
-    # Hop 3: Code Dependency Graph expansion (callers & ripple-effect neighbors)
+    # Hop 3: Code Dependency Graph expansion
     graph_idx = 0
     for sym in related_symbols[:4]:
         cres = atlas.find_callers(sym, scope=scope, limit=6)
@@ -264,7 +284,7 @@ def run_oracle(
                 origin="code_graph",
                 source="codegraph",
                 location=sym,
-                score=1.0,
+                score=float(len(cres.callers) + len(cres.callees)),
                 snippet=f"callers=[{caller_preview or 'none'}] | callees=[{callee_preview or 'none'}]",
             ))
 
@@ -288,13 +308,12 @@ def run_oracle(
             errors["web"] = web_err
         citations.extend(web_cites)
 
-    # Keep balanced top citations
-    citations.sort(key=lambda c: -c.score)
-    top_cites = citations[: max(limit, 8)]
+    # Balanced per-origin rank-interleaved selection (prevents high-scale origins from evicting graph/web/memory)
+    top_cites = _balance_citations_by_origin(citations, max(limit, 8))
 
     synthesis = ""
     if synthesize and top_cites:
-        synthesis, syn_err = _synthesize_with_cli(question, top_cites)
+        synthesis, syn_err = _synthesize_grounded(question, top_cites)
         if syn_err:
             errors["synthesis"] = syn_err
 

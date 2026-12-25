@@ -5,16 +5,16 @@ Faithfully implements the non-parametric associative memory mechanism from
 (arXiv:2502.14802 / OSU-NLP-Group/HippoRAG) with **zero hardcoded stop-word lists
 or domain regexes**:
 
-1. **Pluggable ``PhraseExtractor`` Protocol**:
-   - ``StatisticalPhraseExtractor`` (zero-LLM offline default): extracts candidate
-     unigrams & bigrams and ranks them purely by **corpus-derived TF-IDF** so
-     high-frequency filler words in *any* language or domain are automatically
-     suppressed mathematically while high-specificity bridge concepts rise to the top.
-   - ``OpenIEExtractor`` (opt-in via ``PKG_ATLAS_OPENIE=1``): runs exact HippoRAG 2
-     LLM OpenIE ``(subject, predicate, object)`` triple extraction.
+1. **Quality-First Pluggable ``PhraseExtractor`` Protocol**:
+   - ``OpenIEExtractor`` (auto-selected whenever an LLM API key or ``PKG_ATLAS_LLM_CMD`` /
+     ``PKG_ATLAS_OPENIE_CMD`` is configured, or when ``PKG_ATLAS_OPENIE=1``): runs exact
+     HippoRAG 2 LLM OpenIE ``(subject, predicate, object)`` triple extraction.
+   - ``StatisticalPhraseExtractor`` (zero-LLM offline fallback): extracts Unicode
+     unigrams & bigrams ranked strictly by corpus-derived TF-IDF + automatic high-DF
+     hub suppression.
 2. **Dual-Node Graph** in SQLite uniting **Passage nodes** with **Phrase nodes**,
-   plus incremental **Synonymy edges** (``cosine >= 0.80``) and within-passage
-   co-occurrence / OpenIE relation edges.
+   with per-chunk relation edges (``hg_chunk_edges`` — clean deletes/updates with zero
+   weight inflation on file edits) and incremental **Synonymy edges** (``cosine >= 0.80``).
 3. **Undirected Dual-Node Personalized PageRank** (``directed=False``, ``damping=0.5``,
    phrase seeds damped by ``1 / doc_freq``, passage seeds scaled by
    ``passage_node_weight = 0.05`` on min-max normalized dense similarity).
@@ -26,9 +26,7 @@ import json
 import math
 import os
 import re
-import shlex
 import sqlite3
-import subprocess
 import threading
 from collections import Counter, defaultdict
 from pathlib import Path
@@ -36,6 +34,7 @@ from typing import Iterable, Protocol, Sequence
 
 import numpy as np
 
+from lab.pkg_atlas.llm import active_llm_provider, call_llm
 from lab.pkg_atlas.models import DocHit
 from lab.pkg_atlas.vectors import (
     EmbeddingProvider,
@@ -87,7 +86,6 @@ class StatisticalPhraseExtractor:
                 low = tok.lower()
                 cands[low] += 1
                 display_map.setdefault(low, tok)
-            # Adjacent bigrams capture multi-word concepts ("Kestrel Syndrome", "Personalized PageRank")
             for i in range(len(toks) - 1):
                 bg_disp = f"{toks[i]} {toks[i + 1]}"
                 bg_low = bg_disp.lower()
@@ -107,11 +105,9 @@ class StatisticalPhraseExtractor:
             scored: list[tuple[float, str]] = []
             for term, tf in cands.items():
                 doc_f = df[term]
-                # When indexing a multi-doc batch, suppress ubiquitous terms automatically via IDF
                 if n_docs >= 4 and (doc_f / n_docs) > 0.65:
                     continue
                 idf = math.log((n_docs + 1.0) / (doc_f + 1.0)) + 1.0
-                # Mild preference for multi-word or longer specific terms over 3-letter tokens
                 len_factor = 1.0 + min(0.5, len(term) / 24.0)
                 scored.append((tf * idf * len_factor, term))
             scored.sort(key=lambda x: (-x[0], x[1]))
@@ -121,15 +117,14 @@ class StatisticalPhraseExtractor:
 
 
 class OpenIEExtractor:
-    """Faithful HippoRAG 2 LLM OpenIE ``(subject, predicate, object)`` triple extractor (opt-in)."""
+    """Faithful HippoRAG 2 LLM OpenIE ``(subject, predicate, object)`` triple extractor.
+
+    Uses ``lab.pkg_atlas.llm.call_llm`` (OpenAI, Anthropic, Gemini, OpenRouter, or custom CLI
+    via ``PKG_ATLAS_OPENIE_CMD`` / ``PKG_ATLAS_LLM_CMD``) with statistical fallback on failure.
+    """
 
     def __init__(self, command: Sequence[str] | None = None) -> None:
-        if command is not None:
-            self._command = tuple(command)
-        elif env_cmd := os.environ.get("PKG_ATLAS_OPENIE_CMD", "").strip():
-            self._command = tuple(shlex.split(env_cmd))
-        else:
-            self._command = ("claude", "-p", "--model", "haiku", "--tools", "")
+        self._command = tuple(command) if command else None
         self._fallback = StatisticalPhraseExtractor()
 
     def extract_batch(
@@ -146,37 +141,37 @@ class OpenIEExtractor:
                 "Return ONLY valid JSON.\n\n"
                 f"Title: {title}\nPassage:\n{text[:2500]}"
             )
-            try:
-                proc = subprocess.run(
-                    list(self._command),
-                    input=prompt,
-                    text=True,
-                    capture_output=True,
-                    timeout=30.0,
-                    check=True,
-                )
-                raw = proc.stdout.strip()
-                if raw.startswith("```"):
-                    lines = raw.splitlines()
-                    raw = "\n".join(lines[1:-1]).strip() if len(lines) >= 2 else raw
-                parsed = json.loads(raw)
-                triples: list[tuple[str, str, str]] = []
-                phrases: list[str] = []
-                seen: set[str] = set()
-                for item in parsed.get("triples") or []:
-                    if isinstance(item, list) and len(item) == 3:
-                        s, p, o = (str(item[0]).strip(), str(item[1]).strip(), str(item[2]).strip())
-                        if s and o:
-                            triples.append((s, p or "related_to", o))
-                            for ent in (s, o):
-                                if ent.lower() not in seen:
-                                    seen.add(ent.lower())
-                                    phrases.append(ent)
-                if phrases:
-                    out.append((phrases[:max_phrases], triples))
-                    continue
-            except Exception:
-                pass
+            raw, err = call_llm(
+                prompt,
+                json_mode=True,
+                command=self._command,
+                cmd_env="PKG_ATLAS_OPENIE_CMD",
+                timeout=30.0,
+            )
+            if not err and raw:
+                try:
+                    cleaned = raw.strip()
+                    if cleaned.startswith("```"):
+                        lines = cleaned.splitlines()
+                        cleaned = "\n".join(lines[1:-1]).strip() if len(lines) >= 2 else cleaned
+                    parsed = json.loads(cleaned)
+                    triples: list[tuple[str, str, str]] = []
+                    phrases: list[str] = []
+                    seen: set[str] = set()
+                    for item in parsed.get("triples") or []:
+                        if isinstance(item, list) and len(item) == 3:
+                            s, p, o = (str(item[0]).strip(), str(item[1]).strip(), str(item[2]).strip())
+                            if s and o:
+                                triples.append((s, p or "related_to", o))
+                                for ent in (s, o):
+                                    if ent.lower() not in seen:
+                                        seen.add(ent.lower())
+                                        phrases.append(ent)
+                    if phrases:
+                        out.append((phrases[:max_phrases], triples))
+                        continue
+                except Exception:
+                    pass
             out.append(self._fallback.extract_batch([(title, text)], max_phrases=max_phrases)[0])
         return out
 
@@ -187,7 +182,10 @@ def extract_phrases(title: str, text: str, *, max_phrases: int = 20) -> list[str
 
 
 def _select_phrase_extractor() -> PhraseExtractor:
-    if os.environ.get("PKG_ATLAS_OPENIE", "").strip().lower() in ("1", "true", "yes"):
+    flag = os.environ.get("PKG_ATLAS_OPENIE", "").strip().lower()
+    if flag in ("0", "false", "no", "off"):
+        return StatisticalPhraseExtractor()
+    if flag in ("1", "true", "yes", "on") or active_llm_provider(cmd_env="PKG_ATLAS_OPENIE_CMD"):
         return OpenIEExtractor()
     return StatisticalPhraseExtractor()
 
@@ -223,7 +221,7 @@ class HippoGraphStore:
         self._damping = damping
         self._passage_node_weight = passage_node_weight
         db_path.parent.mkdir(parents=True, exist_ok=True)
-        self._conn = sqlite3.connect(str(db_path), check_same_thread=False)
+        self._conn = sqlite3.connect(str(db_path), timeout=30.0, check_same_thread=False)
         self._conn.row_factory = sqlite3.Row
         self._init_schema()
 
@@ -231,6 +229,7 @@ class HippoGraphStore:
         with self._lock:
             self._conn.execute("PRAGMA journal_mode=WAL")
             self._conn.execute("PRAGMA synchronous=NORMAL")
+            self._conn.execute("PRAGMA busy_timeout=15000")
             self._conn.executescript(
                 """
                 CREATE TABLE IF NOT EXISTS hg_phrases (
@@ -253,6 +252,19 @@ class HippoGraphStore:
                 CREATE INDEX IF NOT EXISTS idx_hg_pp_src_file ON hg_passage_phrases(source, rel_path);
                 CREATE INDEX IF NOT EXISTS idx_hg_pp_phrase ON hg_passage_phrases(phrase_id);
 
+                CREATE TABLE IF NOT EXISTS hg_chunk_edges (
+                    chunk_id INTEGER NOT NULL,
+                    source TEXT NOT NULL,
+                    rel_path TEXT NOT NULL,
+                    p1 INTEGER NOT NULL,
+                    p2 INTEGER NOT NULL,
+                    edge_type TEXT NOT NULL,
+                    weight REAL NOT NULL,
+                    PRIMARY KEY (chunk_id, p1, p2, edge_type)
+                );
+                CREATE INDEX IF NOT EXISTS idx_hg_ce_src_file ON hg_chunk_edges(source, rel_path);
+                CREATE INDEX IF NOT EXISTS idx_hg_ce_p1 ON hg_chunk_edges(p1);
+
                 CREATE TABLE IF NOT EXISTS hg_phrase_edges (
                     p1 INTEGER NOT NULL,
                     p2 INTEGER NOT NULL,
@@ -273,11 +285,15 @@ class HippoGraphStore:
         removed_paths: Iterable[str],
         inserted_passages: Sequence[tuple[int, str, str, str]],
     ) -> None:
-        """Incrementally update Passage <-> Phrase, OpenIE/co-occurrence, and Synonymy edges."""
+        """Incrementally update Passage <-> Phrase, per-chunk relation edges, and Synonymy edges."""
         to_remove = set(removed_paths) | {rel for _, rel, _, _ in inserted_passages}
-        extracted = self._extractor.extract_batch(
-            [(title, text) for _, _, title, text in inserted_passages],
-            max_phrases=20,
+        extracted = (
+            self._extractor.extract_batch(
+                [(title, text) for _, _, title, text in inserted_passages],
+                max_phrases=20,
+            )
+            if inserted_passages
+            else []
         )
 
         per_chunk: list[tuple[int, str, list[str], list[tuple[str, str, str]]]] = []
@@ -295,6 +311,10 @@ class HippoGraphStore:
             for rel in to_remove:
                 self._conn.execute(
                     "DELETE FROM hg_passage_phrases WHERE source = ? AND rel_path = ?",
+                    (source, rel),
+                )
+                self._conn.execute(
+                    "DELETE FROM hg_chunk_edges WHERE source = ? AND rel_path = ?",
                     (source, rel),
                 )
 
@@ -315,83 +335,90 @@ class HippoGraphStore:
                     existing_map[str(r["norm_key"])] = int(r["id"])
 
             missing_keys = [k for k in all_keys if k not in existing_map]
-            new_phrase_ids: list[int] = []
-            new_vecs: np.ndarray | None = None
+            new_pairs: list[tuple[int, np.ndarray]] = []
             if missing_keys:
                 missing_texts = [unique_new_display[k] for k in missing_keys]
                 try:
                     new_vecs = self._embedder.embed_documents(missing_texts)
                 except Exception:
                     new_vecs = None
+                emb_name = self._embedder.name
+                emb_dim = self._embedder.dim
                 for i, k in enumerate(missing_keys):
-                    blob = pack_vector(new_vecs[i]) if (new_vecs is not None and i < new_vecs.shape[0]) else None
+                    vec_i = new_vecs[i] if (new_vecs is not None and i < new_vecs.shape[0]) else None
+                    blob = pack_vector(vec_i) if vec_i is not None else None
                     cur = self._conn.execute(
                         "INSERT OR IGNORE INTO hg_phrases(norm_key, display, embedder, dim, vector) VALUES (?, ?, ?, ?, ?)",
-                        (k, unique_new_display[k], self._embedder.name, self._embedder.dim, blob),
+                        (k, unique_new_display[k], emb_name, emb_dim, blob),
                     )
-                    if cur.lastrowid:
+                    if cur.rowcount > 0 and cur.lastrowid:
                         pid = int(cur.lastrowid)
                         existing_map[k] = pid
-                        new_phrase_ids.append(pid)
+                        if vec_i is not None:
+                            new_pairs.append((pid, vec_i))
                     else:
                         row = self._conn.execute("SELECT id FROM hg_phrases WHERE norm_key = ?", (k,)).fetchone()
                         if row:
                             existing_map[k] = int(row["id"])
 
             pp_rows: list[tuple[int, str, str, int]] = []
-            rel_edges: dict[tuple[int, int, str], float] = defaultdict(float)
+            ce_rows: list[tuple[int, str, str, int, int, str, float]] = []
             for cid, rel, phrases, triples in per_chunk:
                 pids = [existing_map[ph.lower()] for ph in phrases if ph.lower() in existing_map]
                 for pid in pids:
                     pp_rows.append((cid, source, rel, pid))
+                chunk_edges: dict[tuple[int, int, str], float] = defaultdict(float)
                 if triples:
                     for s, _, o in triples:
                         ps = existing_map.get(s.lower())
                         po = existing_map.get(o.lower())
                         if ps and po and ps != po:
                             a, b = (ps, po) if ps < po else (po, ps)
-                            rel_edges[(a, b, "openie")] += 1.5
+                            chunk_edges[(a, b, "openie")] += 1.5
                 else:
                     capped = pids[:10]
                     for i in range(len(capped)):
                         for j in range(i + 1, len(capped)):
                             a, b = (capped[i], capped[j]) if capped[i] < capped[j] else (capped[j], capped[i])
                             if a != b:
-                                rel_edges[(a, b, "cooccur")] += 1.0
+                                chunk_edges[(a, b, "cooccur")] += 1.0
+                for (a, b, et), w in chunk_edges.items():
+                    ce_rows.append((cid, source, rel, a, b, et, float(w)))
 
             if pp_rows:
                 self._conn.executemany(
                     "INSERT OR IGNORE INTO hg_passage_phrases(chunk_id, source, rel_path, phrase_id) VALUES (?, ?, ?, ?)",
                     pp_rows,
                 )
-            if rel_edges:
+            if ce_rows:
                 self._conn.executemany(
-                    "INSERT INTO hg_phrase_edges(p1, p2, edge_type, weight) VALUES (?, ?, ?, ?) "
-                    "ON CONFLICT(p1, p2, edge_type) DO UPDATE SET weight = weight + excluded.weight",
-                    [(a, b, et, float(w)) for (a, b, et), w in rel_edges.items()],
+                    "INSERT OR REPLACE INTO hg_chunk_edges(chunk_id, source, rel_path, p1, p2, edge_type, weight) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                    ce_rows,
                 )
 
-            if new_phrase_ids and new_vecs is not None and new_vecs.shape[0] > 0:
-                self._add_incremental_synonymy_edges(new_phrase_ids, new_vecs)
+            if new_pairs:
+                new_ids = [pid for pid, _ in new_pairs]
+                new_mat = np.vstack([v for _, v in new_pairs])
+                self._add_incremental_synonymy_edges(new_ids, new_mat)
 
             self._conn.commit()
 
     def _add_incremental_synonymy_edges(self, new_ids: list[int], new_vecs: np.ndarray) -> None:
         dim = self._embedder.dim
+        emb_name = self._embedder.name
         rows = self._conn.execute(
             "SELECT id, vector FROM hg_phrases WHERE embedder = ? AND dim = ? AND vector IS NOT NULL",
-            (self._embedder.name, dim),
+            (emb_name, dim),
         ).fetchall()
         if len(rows) < 2:
             return
         all_ids = [int(r["id"]) for r in rows]
         all_mat = np.vstack([unpack_vector(r["vector"], dim) for r in rows])
-        sims = new_vecs[: len(new_ids)] @ all_mat.T
+        sims = new_vecs @ all_mat.T
         syn_edges: list[tuple[int, int, str, float]] = []
         thresh = self._synonym_threshold
         for row_i, pid in enumerate(new_ids):
-            if row_i >= sims.shape[0]:
-                break
             hit_cols = np.where(sims[row_i] >= thresh)[0]
             if hit_cols.size > 8:
                 order = np.argsort(sims[row_i, hit_cols])[::-1][:8]
@@ -407,6 +434,36 @@ class HippoGraphStore:
                 "INSERT OR REPLACE INTO hg_phrase_edges(p1, p2, edge_type, weight) VALUES (?, ?, ?, ?)",
                 syn_edges,
             )
+
+    def _backfill_phrase_vectors(self, phrase_rows: Sequence[sqlite3.Row]) -> bool:
+        """Re-embed any phrase rows missing vectors or built by a different embedder."""
+        emb_name = self._embedder.name
+        emb_dim = self._embedder.dim
+        stale = [
+            r for r in phrase_rows
+            if r["vector"] is None or r["embedder"] != emb_name or int(r["dim"]) != emb_dim
+        ]
+        if not stale:
+            return False
+        texts = [str(r["display"]) for r in stale]
+        try:
+            mat = self._embedder.embed_documents(texts)
+        except Exception:
+            return False
+        with self._lock:
+            self._conn.executemany(
+                "UPDATE hg_phrases SET embedder = ?, dim = ?, vector = ? WHERE id = ?",
+                [
+                    (emb_name, emb_dim, pack_vector(mat[i]), int(r["id"]))
+                    for i, r in enumerate(stale)
+                    if i < mat.shape[0]
+                ],
+            )
+            # Refresh synonymy edges under the new embedding space
+            self._conn.execute("DELETE FROM hg_phrase_edges WHERE edge_type = 'synonym'")
+            self._add_incremental_synonymy_edges([int(r["id"]) for r in stale[: mat.shape[0]]], mat)
+            self._conn.commit()
+        return True
 
     def search_ppr(
         self,
@@ -429,6 +486,10 @@ class HippoGraphStore:
             params.extend(f"%{s.lower()}%" for s in scope)
         where_sql = " AND ".join(clauses)
 
+        q_vec = self._embedder.embed_query(query)
+        emb_name = self._embedder.name
+        dim = self._embedder.dim
+
         with self._lock:
             chunk_rows = self._conn.execute(
                 "SELECT c.id, c.source, c.rel_path, c.abs_path, c.title, c.start_line, c.end_line, c.text, "
@@ -443,12 +504,20 @@ class HippoGraphStore:
             chunk_ids = sorted(chunk_by_id.keys())
 
             pp_rows: list[sqlite3.Row] = []
+            ce_rows: list[sqlite3.Row] = []
             for start in range(0, len(chunk_ids), 400):
                 batch = chunk_ids[start : start + 400]
                 qm = ",".join("?" for _ in batch)
                 pp_rows.extend(
                     self._conn.execute(
                         f"SELECT chunk_id, phrase_id FROM hg_passage_phrases WHERE chunk_id IN ({qm})",
+                        batch,
+                    ).fetchall()
+                )
+                ce_rows.extend(
+                    self._conn.execute(
+                        f"SELECT p1, p2, edge_type, SUM(weight) AS weight FROM hg_chunk_edges "
+                        f"WHERE chunk_id IN ({qm}) GROUP BY p1, p2, edge_type",
                         batch,
                     ).fetchall()
                 )
@@ -467,15 +536,32 @@ class HippoGraphStore:
                         ).fetchall()
                     )
 
-            pe_rows: list[sqlite3.Row] = []
-            if phrase_ids_set:
+        # Backfill stale phrase vectors outside main read if embedder changed
+        if phrase_rows and self._backfill_phrase_vectors(phrase_rows):
+            with self._lock:
+                phrase_rows = []
                 pids_list = sorted(phrase_ids_set)
                 for start in range(0, len(pids_list), 400):
                     batch = pids_list[start : start + 400]
                     qm = ",".join("?" for _ in batch)
-                    pe_rows.extend(
+                    phrase_rows.extend(
                         self._conn.execute(
-                            f"SELECT p1, p2, edge_type, weight FROM hg_phrase_edges WHERE p1 IN ({qm})",
+                            f"SELECT id, norm_key, display, embedder, dim, vector FROM hg_phrases WHERE id IN ({qm})",
+                            batch,
+                        ).fetchall()
+                    )
+
+        syn_rows: list[sqlite3.Row] = []
+        if phrase_ids_set:
+            with self._lock:
+                pids_list = sorted(phrase_ids_set)
+                for start in range(0, len(pids_list), 400):
+                    batch = pids_list[start : start + 400]
+                    qm = ",".join("?" for _ in batch)
+                    syn_rows.extend(
+                        self._conn.execute(
+                            f"SELECT p1, p2, edge_type, weight FROM hg_phrase_edges "
+                            f"WHERE edge_type = 'synonym' AND p1 IN ({qm})",
                             batch,
                         ).fetchall()
                     )
@@ -499,7 +585,7 @@ class HippoGraphStore:
                 adj[v][u] = adj[v].get(u, 0.0) + 1.0
                 phrase_doc_freq[pid] += 1
 
-        for r in pe_rows:
+        for r in (*ce_rows, *syn_rows):
             p1, p2 = int(r["p1"]), int(r["p2"])
             if p1 in ph_idx_map and p2 in ph_idx_map:
                 u = ph_idx_map[p1]
@@ -509,19 +595,17 @@ class HippoGraphStore:
                 adj[u][v] = adj[u].get(v, 0.0) + w
                 adj[v][u] = adj[v].get(u, 0.0) + w
 
-        q_vec = self._embedder.embed_query(query)
-        dim = self._embedder.dim
         q_low = query.lower()
         q_tokens = {t.lower() for t in _tokenize_terms(query)}
 
-        # 1. Phrase seed weights: dense similarity + exact match, damped by 1 / doc_freq (HippoRAG 2 L2065)
+        # 1. Phrase seed weights: dense similarity + exact match, damped by 1 / doc_freq
         phrase_weights = np.zeros(n_total, dtype=np.float64)
         if active_phrases:
             ph_sims = np.zeros(n_phrases, dtype=np.float64)
             for i, r in enumerate(active_phrases):
                 blob = r["vector"]
                 sim = 0.0
-                if blob and r["embedder"] == self._embedder.name and int(r["dim"]) == dim:
+                if blob and r["embedder"] == emb_name and int(r["dim"]) == dim:
                     sim = max(0.0, float(np.dot(q_vec, unpack_vector(blob, dim))))
                 nk = str(r["norm_key"])
                 if nk in q_low or nk in q_tokens:
@@ -536,7 +620,6 @@ class HippoGraphStore:
                     continue
                 pid = int(active_phrases[int(idx)]["id"])
                 df = max(1, phrase_doc_freq.get(pid, 1))
-                # Automatic corpus-level hub suppression (zero hardcoded stop words)
                 if n_passages >= 6 and (df / n_passages) > 0.5:
                     continue
                 phrase_weights[ph_idx_map[pid]] = s / float(df)
@@ -547,7 +630,7 @@ class HippoGraphStore:
         for i, cid in enumerate(chunk_ids):
             r = chunk_by_id[cid]
             blob = r["vector"]
-            if blob and r["embedder"] == self._embedder.name and int(r["dim"]) == dim:
+            if blob and r["embedder"] == emb_name and int(r["dim"]) == dim:
                 raw_p_sims[i] = max(0.0, float(np.dot(q_vec, unpack_vector(blob, dim))))
         norm_p_sims = _min_max_normalize(raw_p_sims)
         passage_weights[:n_passages] = norm_p_sims * self._passage_node_weight
@@ -559,11 +642,11 @@ class HippoGraphStore:
             return 0, []
         reset /= r_sum
 
-        # 4. Undirected Personalized PageRank power iteration (HippoRAG 2 default damping=0.5)
+        # 4. Undirected Personalized PageRank power iteration (with convergence early exit)
         d = self._damping
         p = reset.copy()
         out_sums = [sum(nbrs.values()) for nbrs in adj]
-        for _ in range(25):
+        for _ in range(30):
             new_p = (1.0 - d) * reset
             dangling = 0.0
             for u in range(n_total):
@@ -579,7 +662,10 @@ class HippoGraphStore:
                     new_p[v] += coeff * w
             if dangling > 0.0:
                 new_p += d * dangling * reset
+            delta = float(np.abs(new_p - p).sum())
             p = new_p
+            if delta < 1e-6:
+                break
 
         doc_scores = p[:n_passages]
         order = np.argsort(doc_scores)[::-1]

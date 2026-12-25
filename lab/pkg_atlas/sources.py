@@ -280,7 +280,7 @@ def _safe_extract_zip(blob: bytes, dest: Path, *, strip_top_dir: bool = False) -
             if not rel_parts or any(p == "" for p in rel_parts):
                 continue
             target = (dest_resolved / Path(*rel_parts)).resolve()
-            if not str(target).startswith(str(dest_resolved) + "/") and target != dest_resolved:
+            if not target.is_relative_to(dest_resolved):
                 raise ValueError(f"Unsafe zip entry path: {info.filename}")
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_bytes(zf.read(info))
@@ -305,7 +305,7 @@ def _safe_extract_tar(blob: bytes, dest: Path, *, strip_top_dir: bool = True) ->
             if not rel_parts or any(p == "" for p in rel_parts):
                 continue
             target = (dest_resolved / Path(*rel_parts)).resolve()
-            if not str(target).startswith(str(dest_resolved) + "/") and target != dest_resolved:
+            if not target.is_relative_to(dest_resolved):
                 raise ValueError(f"Unsafe tar entry path: {member.name}")
             src = tf.extractfile(member)
             if src is None:
@@ -521,7 +521,8 @@ class SourceLibrary:
         clean = prefix.strip().lower().rstrip(":")
         if not clean:
             raise ValueError("Connector prefix must not be empty.")
-        self._connectors[clean] = handler
+        with self._lock:
+            self._connectors[clean] = handler
 
     @property
     def memory(self) -> AgentMemoryStore:
@@ -532,84 +533,97 @@ class SourceLibrary:
         return self._graph
 
     def _ingest_directory(self, label: str, kind: SourceKind, root: Path) -> IndexedSourceInfo:
-        files = [root] if root.is_file() else sorted(p for p in root.rglob("*") if p.is_file())
-        existing_fp = self._store.file_fingerprints(label)
-        current_meta: dict[str, tuple[str, int, int]] = {}
-        changed_chunks: dict[str, list[DocChunk]] = {}
-        changed_nodes: dict[str, list[CodeNode]] = {}
-        changed_edges: dict[str, list[CodeEdge]] = {}
+        with self._lock:
+            files = [root] if root.is_file() else sorted(p for p in root.rglob("*") if p.is_file())
+            existing_fp = self._store.file_fingerprints(label)
+            current_meta: dict[str, tuple[str, int, int]] = {}
+            changed_chunks: dict[str, list[DocChunk]] = {}
+            changed_nodes: dict[str, list[CodeNode]] = {}
+            changed_edges: dict[str, list[CodeEdge]] = {}
 
-        for path in files:
-            if not _is_indexable_text_file(path):
-                continue
-            try:
-                st = path.stat()
-            except OSError:
-                continue
-            rel = path.name if root.is_file() else str(path.relative_to(root))
-            fp = (int(st.st_mtime_ns), int(st.st_size))
-            abs_str = str(path.resolve())
-            current_meta[rel] = (abs_str, fp[0], fp[1])
-            if existing_fp.get(rel) == fp:
-                continue
-            if path.suffix.lower() == ".parquet":
-                content = _format_parquet_preview(path)
-                changed_chunks[rel] = _chunk_file_lines(label, rel, abs_str, content)
-                continue
-            try:
-                content = path.read_text(encoding="utf-8", errors="replace")
-            except OSError:
-                continue
-            if path.suffix.lower() in (".csv", ".tsv"):
-                content = _format_tabular_preview(path, content)
-                changed_chunks[rel] = _chunk_file_lines(label, rel, abs_str, content)
-            elif path.suffix.lower() == ".jsonl":
-                content = _format_jsonl_preview(path, content)
-                changed_chunks[rel] = _chunk_file_lines(label, rel, abs_str, content)
-            elif kind == "vault" and path.suffix.lower() in (".md", ".mdx"):
-                content = _format_vault_note(path, content)
-                changed_chunks[rel] = _chunk_file_lines(label, rel, abs_str, content)
-            else:
-                nodes, edges, ast_chunks = analyze_file_ast(
-                    source=label, rel_path=rel, abs_path=abs_str, text=content,
-                )
-                if nodes or edges:
-                    changed_nodes[rel] = nodes
-                    changed_edges[rel] = edges
-                changed_chunks[rel] = ast_chunks if ast_chunks else _chunk_file_lines(label, rel, abs_str, content)
+            for path in files:
+                # Fast path: skip ignored dirs & binary extensions BEFORE calling stat/open
+                if any(part in _SKIP_DIRS for part in path.parts):
+                    continue
+                suf = path.suffix.lower()
+                if suf != ".parquet" and suf in _BINARY_EXTENSIONS:
+                    continue
+                try:
+                    st = path.stat()
+                except OSError:
+                    continue
+                rel = path.name if root.is_file() else str(path.relative_to(root))
+                fp = (int(st.st_mtime_ns), int(st.st_size))
+                abs_str = str(path.resolve())
+                # Fast mtime+size check BEFORE opening file to sniff UTF-8 bytes!
+                if existing_fp.get(rel) == fp:
+                    current_meta[rel] = (abs_str, fp[0], fp[1])
+                    continue
+                if not _is_indexable_text_file(path):
+                    continue
+                current_meta[rel] = (abs_str, fp[0], fp[1])
+                if suf == ".parquet":
+                    content = _format_parquet_preview(path)
+                    changed_chunks[rel] = _chunk_file_lines(label, rel, abs_str, content)
+                    continue
+                try:
+                    content = path.read_text(encoding="utf-8", errors="replace")
+                except OSError:
+                    continue
+                if suf in (".csv", ".tsv"):
+                    content = _format_tabular_preview(path, content)
+                    changed_chunks[rel] = _chunk_file_lines(label, rel, abs_str, content)
+                elif suf == ".jsonl":
+                    content = _format_jsonl_preview(path, content)
+                    changed_chunks[rel] = _chunk_file_lines(label, rel, abs_str, content)
+                elif kind == "vault" and suf in (".md", ".mdx"):
+                    content = _format_vault_note(path, content)
+                    changed_chunks[rel] = _chunk_file_lines(label, rel, abs_str, content)
+                else:
+                    nodes, edges, ast_chunks = analyze_file_ast(
+                        source=label, rel_path=rel, abs_path=abs_str, text=content,
+                    )
+                    if nodes or edges:
+                        changed_nodes[rel] = nodes
+                        changed_edges[rel] = edges
+                    changed_chunks[rel] = ast_chunks if ast_chunks else _chunk_file_lines(label, rel, abs_str, content)
 
-        removed = set(existing_fp) - set(current_meta)
-        if not changed_chunks and not removed:
-            info = self._store.get_source(label)
-            if info is not None:
-                return info
+            removed = set(existing_fp) - set(current_meta)
+            if not changed_chunks and not removed:
+                info = self._store.get_source(label)
+                if info is not None:
+                    return info
 
-        py_pkgs = _detect_python_packages(root) if root.is_dir() else []
-        info = self._store.upsert_incremental(
-            source=label,
-            kind=kind,
-            root_path=str(root.resolve()),
-            python_packages=py_pkgs,
-            file_meta=current_meta,
-            changed_chunks=changed_chunks,
-            removed_paths=removed,
-        )
-        if changed_nodes or changed_edges or removed:
-            self._graph.upsert_files(
+            py_pkgs = _detect_python_packages(root) if root.is_dir() else []
+            info = self._store.upsert_incremental(
                 source=label,
-                changed_nodes=changed_nodes,
-                changed_edges=changed_edges,
+                kind=kind,
+                root_path=str(root.resolve()),
+                python_packages=py_pkgs,
+                file_meta=current_meta,
+                changed_chunks=changed_chunks,
                 removed_paths=removed,
             )
-        return info
+            if changed_nodes or changed_edges or removed:
+                self._graph.upsert_files(
+                    source=label,
+                    changed_nodes=changed_nodes,
+                    changed_edges=changed_edges,
+                    removed_paths=removed,
+                )
+            return info
 
     def register_local_tree(self, label: str, root: Path) -> IndexedSourceInfo:
         return self._ingest_directory(label, "local", root)
 
     def sync_local_sources(self) -> None:
-        """Incrementally sync any locally indexed directory or vault whose files changed on disk."""
+        """Incrementally sync locally indexed directories/vaults (skipping actively watched roots)."""
+        with self._lock:
+            watched_alive = {k for k, th in self._watch_threads.items() if th.is_alive()}
         for info in self._store.list_sources():
             if info.kind in ("local", "vault"):
+                if info.root_path in watched_alive:
+                    continue
                 p = Path(info.root_path)
                 if p.exists():
                     self._ingest_directory(info.source, info.kind, p)
@@ -1063,11 +1077,11 @@ class SourceLibrary:
             return url, "web", dest
 
         targets = self._discover_site_urls(url, max_pages=max_pages)
-        from wesearch.web import fetch_web
 
         def _pull(u: str) -> tuple[str, str]:
             body = ""
             try:
+                from wesearch.web import fetch_web
                 res = fetch_web(u)
                 body = res.text.strip()
             except Exception:
@@ -1166,7 +1180,7 @@ class SourceLibrary:
             try:
                 use_label = label if (label and len(cleaned) == 1) else ""
                 return item, self.ingest_one(item, label=use_label, max_pages=max_pages), ""
-            except BaseException as exc:
+            except Exception as exc:
                 return item, None, f"{type(exc).__name__}: {exc}"
 
         if len(cleaned) == 1:
@@ -1377,7 +1391,7 @@ class SourceLibrary:
                                 index_spec=f"npm:{name}",
                                 score=round(float((obj.get("score") or {}).get("final") or 0.5), 3),
                             ))
-                except BaseException as exc:
+                except Exception as exc:
                     errors["npm"] = f"{type(exc).__name__}: {exc}"
 
             if eco in ("all", "crates"):
@@ -1396,13 +1410,14 @@ class SourceLibrary:
                                 index_spec=f"crates:{name}",
                                 score=0.8,
                             ))
-                except BaseException as exc:
+                except Exception as exc:
                     errors["crates"] = f"{type(exc).__name__}: {exc}"
 
             if eco in ("all", "pypi"):
                 # Try exact PyPI lookup + GitHub python repo lookup when searching keywords
-                slug = query.strip().split()[0].lower()
-                if re.match(r"^[a-z0-9_.-]+$", slug):
+                q_parts = query.strip().split()
+                slug = q_parts[0].lower() if q_parts else ""
+                if slug and re.match(r"^[a-z0-9_.-]+$", slug):
                     try:
                         pr = client.get(f"https://pypi.org/pypi/{slug}/json")
                         if pr.status_code == 200:
@@ -1416,7 +1431,7 @@ class SourceLibrary:
                                 index_spec=f"pypi:{info.get('name') or slug}",
                                 score=1.0,
                             ))
-                    except BaseException:
+                    except Exception:
                         pass
             if eco in ("all", "github", "pypi"):
                 gh_query = f"{query} language:python" if eco == "pypi" else query
@@ -1438,7 +1453,7 @@ class SourceLibrary:
                                     index_spec=f"github:{full}",
                                     score=min(0.95, 0.5 + float(item.get("stargazers_count") or 0) / 50000.0),
                                 ))
-                except BaseException as exc:
+                except Exception as exc:
                     errors["github"] = f"{type(exc).__name__}: {exc}"
 
             if eco == "go":
@@ -1460,7 +1475,7 @@ class SourceLibrary:
                                 index_spec=f"github:{full}",
                                 score=min(0.95, 0.5 + float(item.get("stargazers_count") or 0) / 50000.0),
                             ))
-                except BaseException as exc:
+                except Exception as exc:
                     errors["go"] = f"{type(exc).__name__}: {exc}"
 
         hits.sort(key=lambda h: (-h.score, h.ecosystem, h.name))

@@ -1,4 +1,4 @@
-"""Persistent SQLite FTS5 + Hybrid Vector + Line-Grep store for ``pkg-atlas``."""
+"""Persistent SQLite FTS5 + Quality-First Neural Vector + Cross-Encoder Rerank + Line-Grep store."""
 
 from __future__ import annotations
 
@@ -18,11 +18,13 @@ from lab.pkg_atlas.hippograph import HippoGraphStore
 from lab.pkg_atlas.models import DocChunk, DocHit, GrepHit, GrepResult, IndexedSourceInfo
 from lab.pkg_atlas.vectors import (
     EmbeddingProvider,
-    VoyageEmbeddingProvider,
+    LexicalProximityReranker,
+    RerankerProvider,
     local_rerank_score,
     pack_vector,
     rrf_fuse,
     select_embedding_provider,
+    select_reranker_provider,
     unpack_vector,
 )
 
@@ -55,19 +57,23 @@ def _fts_query_expr(query: str) -> str:
 
 
 class FTSChunkStore:
-    """Thread-safe persistent SQLite FTS5 + dense vector + regex grep store."""
+    """Thread-safe persistent SQLite FTS5 + dense neural vector + cross-encoder + regex grep store."""
 
     def __init__(
         self,
         db_path: Path,
         *,
         embedder: EmbeddingProvider | None = None,
+        reranker: RerankerProvider | None = None,
     ) -> None:
         self._db_path = db_path
         self._lock = threading.RLock()
         self._embedder = embedder or select_embedding_provider()
+        self._reranker = reranker or select_reranker_provider()
+        self._write_version = 0
+        self._vec_cache: dict[tuple[str, str, tuple[str, ...]], tuple[int, list[int], np.ndarray]] = {}
         db_path.parent.mkdir(parents=True, exist_ok=True)
-        self._conn = sqlite3.connect(str(db_path), check_same_thread=False)
+        self._conn = sqlite3.connect(str(db_path), timeout=30.0, check_same_thread=False)
         self._conn.row_factory = sqlite3.Row
         self._init_schema()
         self._hippo = HippoGraphStore(db_path, embedder=self._embedder)
@@ -82,14 +88,13 @@ class FTSChunkStore:
 
     @property
     def reranker_name(self) -> str:
-        if isinstance(self._embedder, VoyageEmbeddingProvider):
-            return "voyage:rerank-2-lite"
-        return "local-proximity-symbol"
+        return self._reranker.name
 
     def _init_schema(self) -> None:
         with self._lock:
             self._conn.execute("PRAGMA journal_mode=WAL")
             self._conn.execute("PRAGMA synchronous=NORMAL")
+            self._conn.execute("PRAGMA busy_timeout=15000")
             self._conn.executescript(
                 """
                 CREATE TABLE IF NOT EXISTS sources (
@@ -208,7 +213,6 @@ class FTSChunkStore:
         for chunks in changed_chunks.values():
             flat_chunks.extend(chunks)
 
-        # Precompute dense embeddings outside DB write lock when possible
         vectors_mat: np.ndarray | None = None
         if flat_chunks:
             embed_inputs = [
@@ -220,8 +224,12 @@ class FTSChunkStore:
             except Exception:
                 vectors_mat = None
 
+        removed_set = set(removed_paths)
+        to_delete = removed_set | set(changed_chunks)
+        emb_name = self._embedder.name
+        emb_dim = self._embedder.dim
+
         with self._lock:
-            to_delete = set(removed_paths) | set(changed_chunks)
             for rel in to_delete:
                 self._conn.execute(
                     "DELETE FROM chunks WHERE source = ? AND rel_path = ?",
@@ -232,7 +240,7 @@ class FTSChunkStore:
                     (source, rel),
                 )
             for rel, (abs_p, mtime_ns, size_b) in file_meta.items():
-                if rel in to_delete or rel in changed_chunks:
+                if rel in to_delete:
                     self._conn.execute(
                         "INSERT OR REPLACE INTO files(source, rel_path, abs_path, mtime_ns, size_bytes) "
                         "VALUES (?, ?, ?, ?, ?)",
@@ -250,7 +258,7 @@ class FTSChunkStore:
                 cid = int(cur.lastrowid or 0)
                 inserted_passages.append((cid, c.rel_path, c.title, c.text))
                 if vectors_mat is not None and idx < vectors_mat.shape[0]:
-                    vec_rows.append((cid, self._embedder.name, self._embedder.dim, pack_vector(vectors_mat[idx])))
+                    vec_rows.append((cid, emb_name, emb_dim, pack_vector(vectors_mat[idx])))
 
             if vec_rows:
                 self._conn.executemany(
@@ -270,6 +278,8 @@ class FTSChunkStore:
                 (source, kind, root_path, file_cnt, chunk_cnt, json.dumps(python_packages), time.time()),
             )
             self._conn.commit()
+            self._write_version += 1
+            self._vec_cache.clear()
             info = IndexedSourceInfo(
                 source=source,
                 kind=kind,  # type: ignore[arg-type]
@@ -278,11 +288,11 @@ class FTSChunkStore:
                 chunk_count=int(chunk_cnt),
                 python_packages=list(python_packages),
             )
-        # Update HippoRAG 2 Dual-Node Associative Graph incrementally (outside main write lock)
-        if inserted_passages or removed_paths:
+
+        if inserted_passages or to_delete:
             self._hippo.index_passages(
                 source=source,
-                removed_paths=removed_paths,
+                removed_paths=to_delete,
                 inserted_passages=inserted_passages,
             )
         return info
@@ -308,7 +318,12 @@ class FTSChunkStore:
         return " AND " + " AND ".join(parts), params
 
     def _backfill_missing_vectors(self, chunk_rows: Sequence[sqlite3.Row]) -> None:
-        missing = [r for r in chunk_rows if r["vector"] is None or r["embedder"] != self._embedder.name]
+        emb_name = self._embedder.name
+        emb_dim = self._embedder.dim
+        missing = [
+            r for r in chunk_rows
+            if r["vector"] is None or r["embedder"] != emb_name or int(r["dim"]) != emb_dim
+        ]
         if not missing:
             return
         texts = [f"{r['rel_path']} {r['title']}\n{r['text'][:3500]}" for r in missing]
@@ -326,6 +341,78 @@ class FTSChunkStore:
                 ],
             )
             self._conn.commit()
+            self._write_version += 1
+            self._vec_cache.clear()
+
+    def _load_vector_matrix(
+        self,
+        *,
+        source: str,
+        scope: Sequence[str] | None,
+        sc_sql: str,
+        sc_params: list[object],
+        row_cache: dict[int, sqlite3.Row],
+    ) -> tuple[list[int], np.ndarray | None]:
+        emb_name = self._embedder.name
+        dim = self._embedder.dim
+        cache_key = (emb_name, source.lower(), tuple(s.lower() for s in (scope or ())))
+        cached = self._vec_cache.get(cache_key)
+        if cached is not None and cached[0] == self._write_version:
+            return cached[1], cached[2]
+
+        cand_rows = self._conn.execute(
+            "SELECT c.id, c.source, c.rel_path, c.abs_path, c.title, c.start_line, c.end_line, c.text, "
+            "v.embedder, v.dim, v.vector "
+            f"FROM chunks c LEFT JOIN chunk_vectors v ON v.chunk_id = c.id "
+            f"WHERE 1=1{sc_sql}",
+            sc_params,
+        ).fetchall()
+        if cand_rows and any(
+            r["vector"] is None or r["embedder"] != emb_name or int(r["dim"]) != dim for r in cand_rows
+        ):
+            self._backfill_missing_vectors(cand_rows)
+            emb_name = self._embedder.name
+            dim = self._embedder.dim
+            cand_rows = self._conn.execute(
+                "SELECT c.id, c.source, c.rel_path, c.abs_path, c.title, c.start_line, c.end_line, c.text, "
+                "v.embedder, v.dim, v.vector "
+                f"FROM chunks c LEFT JOIN chunk_vectors v ON v.chunk_id = c.id "
+                f"WHERE 1=1{sc_sql}",
+                sc_params,
+            ).fetchall()
+
+        ids_arr: list[int] = []
+        vecs_list: list[np.ndarray] = []
+        for r in cand_rows:
+            cid = int(r["id"])
+            row_cache.setdefault(cid, r)
+            blob = r["vector"]
+            if blob and r["embedder"] == emb_name and int(r["dim"]) == dim:
+                ids_arr.append(cid)
+                vecs_list.append(unpack_vector(blob, dim))
+
+        if not vecs_list:
+            return [], None
+        mat = np.vstack(vecs_list)
+        if len(self._vec_cache) > 16:
+            self._vec_cache.clear()
+        self._vec_cache[cache_key] = (self._write_version, ids_arr, mat)
+        return ids_arr, mat
+
+    def _hydrate_rows(self, chunk_ids: Sequence[int], row_cache: dict[int, sqlite3.Row]) -> None:
+        missing = [cid for cid in chunk_ids if cid not in row_cache]
+        if not missing:
+            return
+        for start in range(0, len(missing), 200):
+            batch = missing[start : start + 200]
+            qm = ",".join("?" for _ in batch)
+            rows = self._conn.execute(
+                f"SELECT id, source, rel_path, abs_path, title, start_line, end_line, text "
+                f"FROM chunks WHERE id IN ({qm})",
+                batch,
+            ).fetchall()
+            for r in rows:
+                row_cache[int(r["id"])] = r
 
     def search(
         self,
@@ -336,7 +423,7 @@ class FTSChunkStore:
         limit: int = 10,
         scope: Sequence[str] | None = None,
     ) -> tuple[int, list[DocHit]]:
-        """Search indexed chunks using ``hybrid``, ``hippo`` (HippoRAG 2 Dual-Node PPR), ``semantic``, ``bm25``, or ``grep``."""
+        """Search indexed chunks using ``hybrid``, ``hippo``, ``semantic``, ``bm25``, or ``grep``."""
         if mode == "hippo":
             return self._hippo.search_ppr(
                 query=query, source=source, scope=scope, limit=limit,
@@ -416,37 +503,10 @@ class FTSChunkStore:
             vec_sims: dict[int, float] = {}
             try:
                 q_vec = self._embedder.embed_query(query)
-                cand_rows = self._conn.execute(
-                    "SELECT c.id, c.source, c.rel_path, c.abs_path, c.title, c.start_line, c.end_line, c.text, "
-                    "v.embedder, v.dim, v.vector "
-                    f"FROM chunks c LEFT JOIN chunk_vectors v ON v.chunk_id = c.id "
-                    f"WHERE 1=1{sc_sql}",
-                    sc_params,
-                ).fetchall()
-                # Lazily backfill vectors if a legacy DB was upgraded or embedder switched
-                if cand_rows and any(r["vector"] is None or r["embedder"] != self._embedder.name for r in cand_rows):
-                    self._backfill_missing_vectors(cand_rows)
-                    cand_rows = self._conn.execute(
-                        "SELECT c.id, c.source, c.rel_path, c.abs_path, c.title, c.start_line, c.end_line, c.text, "
-                        "v.embedder, v.dim, v.vector "
-                        f"FROM chunks c LEFT JOIN chunk_vectors v ON v.chunk_id = c.id "
-                        f"WHERE 1=1{sc_sql}",
-                        sc_params,
-                    ).fetchall()
-
-                dim = self._embedder.dim
-                ids_arr: list[int] = []
-                vecs_list: list[np.ndarray] = []
-                for r in cand_rows:
-                    cid = int(r["id"])
-                    row_cache.setdefault(cid, r)
-                    blob = r["vector"]
-                    if blob and r["embedder"] == self._embedder.name and int(r["dim"]) == dim:
-                        ids_arr.append(cid)
-                        vecs_list.append(unpack_vector(blob, dim))
-
-                if vecs_list:
-                    mat = np.vstack(vecs_list)
+                ids_arr, mat = self._load_vector_matrix(
+                    source=source, scope=scope, sc_sql=sc_sql, sc_params=sc_params, row_cache=row_cache,
+                )
+                if mat is not None and ids_arr:
                     sims = mat @ q_vec
                     top_n = min(len(ids_arr), max(limit * 6, 60))
                     top_idx = np.argpartition(sims, -top_n)[-top_n:]
@@ -471,18 +531,23 @@ class FTSChunkStore:
             if not pool_ids:
                 return 0, []
 
-            # 3. Rerank top pool (Voyage rerank-2-lite when available, else local proximity+symbol reranker)
+            self._hydrate_rows(pool_ids, row_cache)
+            pool_ids = [cid for cid in pool_ids if cid in row_cache]
+
+            # 3. Cross-encoder rerank (cloud SOTA or local PyTorch cross-encoder, lexical fallback)
             final_scores: dict[int, float] = {}
-            if isinstance(self._embedder, VoyageEmbeddingProvider) and len(pool_ids) > 1:
+            if not isinstance(self._reranker, LexicalProximityReranker) and len(pool_ids) > 1:
                 try:
                     docs_text = [
-                        f"{row_cache[cid]['rel_path']} {row_cache[cid]['title']}\n{row_cache[cid]['text'][:2500]}"
+                        f"{row_cache[cid]['rel_path']} {row_cache[cid]['title']}\n{row_cache[cid]['text'][:2000]}"
                         for cid in pool_ids
                     ]
-                    reranked = self._embedder.rerank(query, docs_text, top_k=len(pool_ids))
+                    reranked = self._reranker.rerank(query, docs_text, top_k=len(pool_ids))
                     for idx_in_pool, rel_score in reranked:
-                        cid = pool_ids[idx_in_pool]
-                        final_scores[cid] = round(rel_score * 10.0, 4)
+                        if 0 <= idx_in_pool < len(pool_ids):
+                            cid = pool_ids[idx_in_pool]
+                            # Blend neural cross-encoder probability with normalized RRF prior for stability
+                            final_scores[cid] = round(rel_score * 10.0 + base_map[cid] * 0.2, 4)
                 except Exception:
                     final_scores = {}
 

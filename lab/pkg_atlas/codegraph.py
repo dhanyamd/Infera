@@ -171,9 +171,26 @@ def _parse_import_bindings(
                 sym_aliases[alias] = (mod_path, orig)
         return raw_imports, sym_aliases, mod_aliases
 
+    # Java: `import [static] com.acme.auth.TokenVerifier;` (check before Python `import` due to trailing `;`)
+    m_java = re.match(r"^import\s+(static\s+)?([a-zA-Z_][a-zA-Z0-9_.*]+)\s*;$", text)
+    if m_java:
+        is_static = bool(m_java.group(1))
+        dotted = m_java.group(2).rstrip(".*")
+        parts = dotted.split(".")
+        if len(parts) >= 2:
+            orig = parts[-1]
+            mod_path = ".".join(parts[:-1])
+            raw_imports.append((orig, mod_path))
+            if is_static:
+                sym_aliases[orig] = (mod_path, orig)
+            else:
+                sym_aliases[orig] = (mod_path, orig)
+                mod_aliases[orig] = dotted
+        return raw_imports, sym_aliases, mod_aliases
+
     # Python: import pkg.auth as a, billing
     m_imp = re.match(r"^import\s+(.+)$", text)
-    if m_imp and "from " not in text:
+    if m_imp and "from " not in text and not text.endswith(";"):
         for part in m_imp.group(1).split(","):
             piece = part.strip()
             if " as " in piece:
@@ -206,14 +223,26 @@ def _parse_import_bindings(
         return raw_imports, sym_aliases, mod_aliases
 
     # Rust: use crate::auth::verify;
-    m_rs = re.match(r"^(?:pub\s+)?use\s+([a-zA-Z0-9_:]+)\s*;", text)
+    m_rs = re.match(r"^(?:pub\s+)?use\s+([a-zA-Z0-9_:]+)(?:\s+as\s+([a-zA-Z_][a-zA-Z0-9_]*))?\s*;", text)
     if m_rs:
         parts = [p for p in m_rs.group(1).split("::") if p and p not in {"crate", "self", "super"}]
         if parts:
             orig = parts[-1]
+            alias = m_rs.group(2) or orig
             mod_path = ".".join(parts[:-1])
             raw_imports.append((orig, mod_path))
-            sym_aliases[orig] = (mod_path, orig)
+            sym_aliases[alias] = (mod_path, orig)
+        return raw_imports, sym_aliases, mod_aliases
+
+    # Go: import_spec like `auth "github.com/org/proj/auth"` or `"net/http"`
+    m_go = re.match(r'^(?:([a-zA-Z_][a-zA-Z0-9_]*)\s+)?"([^"]+)"$', text)
+    if m_go:
+        mod_path = m_go.group(2).strip("/").replace("/", ".")
+        mod_tail = mod_path.split(".")[-1] if mod_path else ""
+        alias = m_go.group(1) or mod_tail
+        if mod_tail:
+            raw_imports.append((mod_tail, mod_path))
+            mod_aliases[alias] = mod_path
         return raw_imports, sym_aliases, mod_aliases
 
     # Generic fallback
@@ -225,10 +254,17 @@ def _parse_import_bindings(
 
 def _extract_call_expr(src_bytes: bytes, node: object) -> tuple[str, str]:
     """Return ``(receiver_prefix, callee_name)`` for a call AST node."""
-    fn = node.child_by_field_name("function") or node.child_by_field_name("name")  # type: ignore[attr-defined]
-    if fn is None:
-        return "", ""
-    raw = _node_text(src_bytes, fn).strip()
+    fn = node.child_by_field_name("function")  # type: ignore[attr-defined]
+    if fn is not None:
+        raw = _node_text(src_bytes, fn).strip()
+    else:
+        # Java method_invocation splits receiver into `object` and method into `name`
+        name_node = node.child_by_field_name("name")  # type: ignore[attr-defined]
+        if name_node is None:
+            return "", ""
+        obj_node = node.child_by_field_name("object")  # type: ignore[attr-defined]
+        name_txt = _node_text(src_bytes, name_node).strip()
+        raw = f"{_node_text(src_bytes, obj_node).strip()}.{name_txt}" if obj_node is not None else name_txt
     if not raw:
         return "", ""
     parts = [p.strip() for p in re.split(r"[.:]+", raw) if p.strip()]
@@ -475,7 +511,7 @@ class CodeGraphStore:
         self._db_path = db_path
         self._lock = threading.RLock()
         db_path.parent.mkdir(parents=True, exist_ok=True)
-        self._conn = sqlite3.connect(str(db_path), check_same_thread=False)
+        self._conn = sqlite3.connect(str(db_path), timeout=30.0, check_same_thread=False)
         self._conn.row_factory = sqlite3.Row
         self._init_schema()
 
@@ -483,6 +519,7 @@ class CodeGraphStore:
         with self._lock:
             self._conn.execute("PRAGMA journal_mode=WAL")
             self._conn.execute("PRAGMA synchronous=NORMAL")
+            self._conn.execute("PRAGMA busy_timeout=15000")
             self._conn.executescript(
                 """
                 CREATE TABLE IF NOT EXISTS cg_nodes (
@@ -677,7 +714,7 @@ class CodeGraphStore:
         defs: list[CodeNode] = []
 
         with self._lock:
-            if "/" in clean or clean.endswith((".py", ".ts", ".js", ".rs", ".go", ".java")):
+            if "/" in clean or Path(clean).suffix.lower() in _LANG_BY_SUFFIX:
                 stem = Path(clean).stem.lower()
                 seed_pairs.add((stem, ""))
                 rows = self._conn.execute(
@@ -844,10 +881,10 @@ class CodeGraphStore:
                     pers[i] = 12.0
         pers /= pers.sum()
 
-        # Power iteration Personalized PageRank (damping = 0.85)
+        # Power iteration Personalized PageRank (damping = 0.85, early convergence exit)
         rank = pers.copy()
         damping = 0.85
-        for _ in range(25):
+        for _ in range(30):
             new_rank = (1.0 - damping) * pers
             dangling = 0.0
             for u in range(n):
@@ -861,7 +898,10 @@ class CodeGraphStore:
                     new_rank[v] += scale * w
             if dangling > 0.0:
                 new_rank += damping * dangling * pers
+            delta = float(np.abs(new_rank - rank).sum())
             rank = new_rank
+            if delta < 1e-6:
+                break
 
         order = np.argsort(rank)[::-1]
         char_budget = max(400, token_budget * 4)

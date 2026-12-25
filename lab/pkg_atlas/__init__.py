@@ -46,12 +46,21 @@ from lab.pkg_atlas.models import (
     SourceResult,
     SymbolSpec,
 )
+from lab.pkg_atlas.llm import active_llm_provider, call_llm
 from lab.pkg_atlas.oracle import decompose_question, run_oracle
 from lab.pkg_atlas.vectors import (
+    CohereReranker,
     EmbeddingProvider,
+    JinaReranker,
+    LexicalProximityReranker,
     LocalSemanticHashEmbedder,
+    LocalTorchCrossEncoder,
+    LocalTorchNeuralEmbedder,
+    RerankerProvider,
+    VoyageReranker,
     rrf_fuse,
     select_embedding_provider,
+    select_reranker_provider,
 )
 
 __all__ = [
@@ -60,6 +69,7 @@ __all__ = [
     "CodeEdge",
     "CodeGraphStore",
     "CodeNode",
+    "CohereReranker",
     "ConfigFieldSpec",
     "EmbeddingProvider",
     "GrepHit",
@@ -70,7 +80,11 @@ __all__ = [
     "ImpactNode",
     "ImpactResult",
     "InspectResult",
+    "JinaReranker",
+    "LexicalProximityReranker",
     "LocalSemanticHashEmbedder",
+    "LocalTorchCrossEncoder",
+    "LocalTorchNeuralEmbedder",
     "MemoryEntry",
     "MemorySaveResult",
     "MemorySearchResult",
@@ -88,16 +102,21 @@ __all__ = [
     "PhraseExtractor",
     "RepoMapEntry",
     "RepoMapResult",
+    "RerankerProvider",
     "SearchHit",
     "SearchResult",
     "SourceResult",
     "StatisticalPhraseExtractor",
     "SymbolSpec",
+    "VoyageReranker",
+    "active_llm_provider",
     "analyze_file_ast",
+    "call_llm",
     "decompose_question",
     "extract_phrases",
     "get_atlas",
     "rrf_fuse",
     "run_oracle",
     "select_embedding_provider",
+    "select_reranker_provider",
 ]

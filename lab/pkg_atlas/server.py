@@ -57,7 +57,7 @@ class _IndexArgs(AtlasBaseModel):
 class _DocsArgs(AtlasBaseModel):
     query: str = Field(min_length=1)
     source: str = Field(default="")
-    mode: str = Field(default="bm25")
+    mode: str = Field(default="hybrid")
     limit: int = Field(default=10, ge=1, le=50)
 
 
@@ -299,6 +299,12 @@ def _format_inspect(res: InspectResult) -> str:
     return "\n".join(lines)
 
 
+def _fence_lang(file_path: str) -> str:
+    suf = Path(file_path).suffix.lower().lstrip(".")
+    alias = {"pyi": "python", "py": "python", "js": "javascript", "ts": "typescript", "rs": "rust", "yml": "yaml", "md": "markdown"}
+    return alias.get(suf, suf or "text")
+
+
 def _format_source(res: SourceResult) -> str:
     if not res.source:
         return f"Source not found for `{res.target}`: {res.note}"
@@ -307,9 +313,10 @@ def _format_source(res: SourceResult) -> str:
         if res.has_more
         else ""
     )
+    lang = _fence_lang(res.file_path)
     return (
         f"# `{res.resolved_target}` (`{res.file_path}` L{res.start_line}-{res.end_line}/{res.total_lines})\n"
-        f"```python\n{res.source}\n```{more}"
+        f"```{lang}\n{res.source}\n```{more}"
     )
 
 
@@ -331,9 +338,12 @@ def _format_index(res: IndexSourcesResult) -> str:
 
 
 def _format_docs(res: DocsSearchResult) -> str:
+    meta = ""
+    if res.embedding_provider or res.reranker:
+        meta = f" *(embedder=`{res.embedding_provider or 'none'}`, reranker=`{res.reranker or 'none'}`)*"
     lines = [
         f"# Docs/Repo Search `{res.query}` (mode={res.mode}, source={res.source_filter or '*'}) "
-        f"— {res.total_matches} match(es)"
+        f"— {res.total_matches} match(es){meta}"
     ]
     for hit in res.hits:
         lines.append(
