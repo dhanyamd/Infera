@@ -136,7 +136,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         "--skill",
         type=str,
         default="",
-        help="Path to an existing MUTATED_SKILL.md (defaults to workdir or latest sibling workdir_*).",
+        help="Path to a prior FEEDBACK_REPORT.md or operational method file to seed Round 1.",
     )
     parser.add_argument(
         "--thinking",
@@ -331,9 +331,7 @@ def main(argv: list[str] | None = None) -> int:
         sp = Path(args.skill).resolve()
         if not sp.is_file():
             sys.exit(f"Error: skill file not found at {sp}")
-        raw_skill = sp.read_text()
-        initial_earned = (raw_skill.split("## Operational Protocol", 1)[-1].strip()
-                          if "## Operational Protocol" in raw_skill else raw_skill.strip())
+        initial_earned = campaign.extract_method_from_report(sp.read_text())
 
     bench_env: dict[str, str] = {}
     if getattr(args, "url", ""):
@@ -493,7 +491,6 @@ def main(argv: list[str] | None = None) -> int:
     print(campaign_result.report())
     print("\nArtifacts Written:")
     print(f"  • {workdir / 'FEEDBACK_REPORT.md'}")
-    print(f"  • {workdir / 'MUTATED_SKILL.md'}")
     return 0
 
 

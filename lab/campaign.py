@@ -201,6 +201,31 @@ def _render(graph: Any, workdir: str, *, budget: int = 0) -> str:
     return graph.render(budget=budget or None)
 
 
+def extract_method_from_report(text: str) -> str:
+    """Extract the distilled operational method from FEEDBACK_REPORT.md, AGENTS.md, or a skill file."""
+    marker = "THE METHOD FOR THE NEXT ROUND"
+    if marker in text:
+        tail = text.rsplit(marker, 1)[-1].lstrip()
+        if not tail or tail.startswith("No lesson."):
+            return ""
+        lines: list[str] = []
+        for line in tail.splitlines():
+            if (
+                line.startswith("  aimed at   ")
+                or line.startswith("  worked if  ")
+                or line.startswith("  Written knowing ")
+                or line.startswith("THIS ROUND WAS NOT RECONCILED")
+            ):
+                break
+            lines.append(line)
+        return "\n".join(lines).strip()
+    if "WHAT THE ROUND ACTUALLY DID" in text or "ROUND STATUS:" in text:
+        return ""
+    if "## Operational Protocol" in text:
+        return text.split("## Operational Protocol", 1)[-1].strip()
+    return text.strip()
+
+
 def run(bench: Bench, *, snapshot: Callable[[], Any], workdir: str,
         rounds: int = 3, task: str = "", earned: str = "",
         turns: int = 8, seed: int = 0,
@@ -231,6 +256,7 @@ def run(bench: Bench, *, snapshot: Callable[[], Any], workdir: str,
     """
     if not earned:
         candidates = [
+            Path(workdir) / "FEEDBACK_REPORT.md",
             Path(workdir) / "MUTATED_SKILL.md",
             Path(__file__).resolve().parent.parent / "AGENTS.md",
         ]
@@ -238,11 +264,7 @@ def run(bench: Bench, *, snapshot: Callable[[], Any], workdir: str,
             try:
                 if not persisted_skill.exists():
                     continue
-                text = persisted_skill.read_text()
-                if "## Operational Protocol" in text:
-                    body = text.split("## Operational Protocol", 1)[-1].strip()
-                else:
-                    body = text.strip()
+                body = extract_method_from_report(persisted_skill.read_text())
                 if body:
                     earned = body
                     break
@@ -333,18 +355,6 @@ def run(bench: Bench, *, snapshot: Callable[[], Any], workdir: str,
                          promised=_last_seal(history))
         if lesson:
             out.earned = lesson
-            try:
-                skill_path = Path(workdir) / "MUTATED_SKILL.md"
-                aimed = ", ".join(getattr(done.reckoning, "aimed_at", ()) or ())
-                shows = getattr(done.reckoning, "shows_it_worked", "")
-                skill_path.write_text(
-                    f"# Mutated Research Method — Round {number}\n\n"
-                    f"- **Targeted Standards:** {aimed or 'General'}\n"
-                    f"- **Success Measurement:** {shows or 'Improvement'}\n\n"
-                    f"## Operational Protocol\n\n{lesson}\n"
-                )
-            except Exception:
-                pass
 
         # THE ROUND ALWAYS LEAVES A REPORT, and it used to be conditional on
         # the Chief having succeeded.

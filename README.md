@@ -73,7 +73,7 @@ flowchart LR
 | **Planner** | `lab/planner.py` | Designs discriminating experiments, baselines, controls, and regime-breaking stress checks with matched compute parity. |
 | **Coder** | `lab/coder.py` | Inspects live APIs via `pkg-atlas`, runs core preflight checks, and executes local/Modal GPU experiments (`sandbox.py`, `modal_exec.py`). |
 | **Critic** | `lab/critic.py` | Audits raw scripts, data splits, leak controls, numerical stability, and unmeasured regressions independently. |
-| **Referees & Chief** | `lab/graders.py` · `lab/chief.py` | Runs blind randomized A/B verdicts over the 4 orthogonal axes + `auditor.py` null-pair probes and reconciles `MUTATED_SKILL.md`. |
+| **Referees & Chief** | `lab/graders.py` · `lab/chief.py` | Runs blind randomized A/B verdicts over the 4 orthogonal axes + `auditor.py` null-pair probes and writes `FEEDBACK_REPORT.md`. |
 
 ---
 
@@ -121,7 +121,7 @@ Infera/
 ├── pyproject.toml              # Unified dependencies, package roots & CLI entrypoints
 ├── lab/                        # Core autonomous discovery engine
 │   ├── __main__.py             # CLI runner (`infera`, `infera-lab`, `python -m lab`)
-│   ├── campaign.py             # Multi-round orchestration & MUTATED_SKILL evolution
+│   ├── campaign.py             # Multi-round orchestration & FEEDBACK_REPORT.md method evolution
 │   ├── round.py                # Concurrent wavefront scheduler & closure ledger
 │   ├── contracts.py            # Typed handoff schemas, role isolation & seal gates
 │   ├── atlas.py                # Connected component & island graph partitioning

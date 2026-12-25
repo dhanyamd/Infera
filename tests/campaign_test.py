@@ -545,3 +545,46 @@ def test_campaign_falls_back_to_agents_rules_when_no_mutated_skill(tmp_path, mon
     campaign.run(campaign.Bench(cli="gemini"), snapshot=lambda: None,
                  workdir=str(fresh), rounds=1)
     assert "Multi-Channel External Discovery" in seen["earned"]
+
+
+def test_completed_round_persists_only_feedback_report_and_reloads_method(
+        wired, tmp_path, monkeypatch) -> None:
+    lesson = "Pre-register matched controls before launching regime sweeps."
+    snapshot, _ = wired(gaps={"DISCOVERY": 1}, lesson=lesson)
+    out = campaign.run(_B(), snapshot=snapshot, workdir=str(tmp_path), rounds=1)
+
+    report_path = tmp_path / "FEEDBACK_REPORT.md"
+    assert out.earned == lesson
+    assert report_path.exists()
+    assert not (tmp_path / "MUTATED_SKILL.md").exists()
+
+    # Next campaign in the same workdir extracts ONLY the distilled lesson from FEEDBACK_REPORT.md.
+    seen = {}
+
+    def fake_work(bench, before, workdir, *, task="", earned="", **kw):
+        seen["earned"] = earned
+        return campaign.one_round.Round(number=1, complete=False, stopped="done")
+
+    monkeypatch.setattr(campaign.one_round, "work", fake_work)
+    campaign.run(campaign.Bench(cli="gemini"), snapshot=lambda: None,
+                 workdir=str(tmp_path), rounds=1)
+    assert seen["earned"] == lesson
+
+
+def test_extract_method_ignores_no_lesson_and_incomplete_reports() -> None:
+    empty_report = (
+        "WHAT THE ROUND ACTUALLY DID\n\n"
+        "THE METHOD FOR THE NEXT ROUND\n\n"
+        "No lesson. A real result about the round — a fabricated one gets followed.\n"
+    )
+    assert campaign.extract_method_from_report(empty_report) == ""
+    assert campaign.extract_method_from_report(
+        "ROUND STATUS: NOT A COMPLETED DISCOVERY ROUND\n\naborted\n"
+    ) == ""
+    assert campaign.extract_method_from_report(
+        "WHAT THE ROUND ACTUALLY DID\n\n"
+        "THE METHOD FOR THE NEXT ROUND\n\n"
+        "Line one.\nLine two.\n\n"
+        "  aimed at   DISCOVERY\n"
+        "  worked if  checks hold\n"
+    ) == "Line one.\nLine two."
